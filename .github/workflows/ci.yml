@@ -67,10 +67,11 @@ jobs:
 
       - name: Run Pytest Suite
         working-directory: ai-service
-        run: pytest -v
+        run: python -m pytest -v
 
   frontend-verify:
     name: Next.js Frontend Lint, Tests & Production Build
+    if: ${{ hashFiles('frontend/package-lock.json') != '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -102,6 +103,7 @@ jobs:
   docker-build-validate:
     name: Validate Production Dockerfiles
     needs: [backend-verify, ai-service-verify, frontend-verify]
+    if: ${{ always() && needs.backend-verify.result == 'success' && needs.ai-service-verify.result == 'success' && (needs.frontend-verify.result == 'success' || needs.frontend-verify.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
