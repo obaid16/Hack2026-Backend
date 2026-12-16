@@ -1,0 +1,48 @@
+{
+  "name": "exportmate-backend",
+  "version": "1.0.0",
+  "description": "ExportMate AI - Intelligent Export Operations Copilot Backend (Node.js + Express + MongoDB)",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "worker": "node src/worker.js",
+    "dev": "nodemon --watch src src/server.js",
+    "indexes:sync": "node scripts/ensureIndexes.js",
+    "seed:demo": "node scripts/seedDemoData.js",
+    "verify:staging": "node scripts/verifyStagingReadiness.js",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "node --check src/server.js && node --check src/worker.js && node --check scripts/ensureIndexes.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
+    "bcrypt": "^5.1.1",
+    "bullmq": "^6.7.14",
+    "cors": "^2.8.5",
+    "decimal.js": "^10.6.0",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.0.0",
+    "ioredis": "^6.1.1",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^8.9.5",
+    "multer": "^2.5.0",
+    "pino": "^9.6.0",
+    "pino-http": "^10.4.0",
+    "playwright-core": "^1.66.0",
+    "swagger-ui-express": "^5.0.1",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.9",
+    "pino-pretty": "^13.0.0",
+    "supertest": "^7.0.0",
+    "vitest": "^3.0.5"
+  }
+}

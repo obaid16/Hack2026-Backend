@@ -1,0 +1,55 @@
+# Environment & secrets (preserve *.env.example)
+.env
+.env.*
+!.env.example
+
+# Keys, certificates & service-account credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.crt
+*service-account*.json
+*credentials*.json
+*secrets*.json
+gcp-*.json
+
+# Database dumps & exports
+*.bson
+*.archive
+*.dump
+*.sqlite
+*.sqlite3
+*.db
+dump/
+backups/
+
+# Dependencies & virtual environments
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Builds, runtime storage, uploads & logs
+.next/
+out/
+dist/
+coverage/
+.vitest/
+logs/
+*.log
+npm-debug.log*
+/backend/storage/
+/backend/uploads/
+/backend/tmp/
+/uploads/
+/tmp/
+
+# OS & IDEs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

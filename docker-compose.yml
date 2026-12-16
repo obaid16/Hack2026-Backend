@@ -1,0 +1,112 @@
+# Local & Staging Integration Compose Stack (MongoDB Replica Set + Redis + Node API + Worker + Private AI Service)
+services:
+  mongo:
+    image: mongo:7.0
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'try { rs.status().ok } catch (e) { rs.initiate({_id:\"rs0\",members:[{_id:0,host:\"mongo:27017\"}]}).ok }'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    environment:
+      APP_ENV: development
+      PORT: 8001
+      INTERNAL_SERVICE_TOKEN: ${AI_INTERNAL_SERVICE_TOKEN:-local-compose-internal-token-32-chars}
+      ALLOWED_DOCUMENT_DOWNLOAD_ORIGINS: http://backend:5000,http://127.0.0.1:5000
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OCR_PROVIDER: ${OCR_PROVIDER:-local}
+    expose:
+      - "8001"
+    networks:
+      - internal_net
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ai-service:
+        condition: service_started
+    environment:
+      NODE_ENV: development
+      PORT: 5000
+      APP_BASE_URL: http://localhost:5000
+      CORS_ORIGIN: http://localhost:3000
+      MONGODB_URI: mongodb://mongo:27017/exportmate_compose?replicaSet=rs0
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-compose-dev-jwt-secret-minimum-32-chars-ok}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-compose-dev-refresh-secret-min-32-chars}
+      INTEGRATION_ENCRYPTION_KEY: ${INTEGRATION_ENCRYPTION_KEY:-compose-dev-vault-key-minimum-32-characters}
+      AI_SERVICE_URL: http://ai-service:8001
+      AI_INTERNAL_SERVICE_TOKEN: ${AI_INTERNAL_SERVICE_TOKEN:-local-compose-internal-token-32-chars}
+      STORAGE_PROVIDER: local
+      LOCAL_STORAGE_PATH: /app/storage/documents
+    ports:
+      - "5000:5000"
+    volumes:
+      - backend_storage:/app/storage/documents
+    networks:
+      - internal_net
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["node", "src/worker.js"]
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ai-service:
+        condition: service_started
+    environment:
+      NODE_ENV: development
+      MONGODB_URI: mongodb://mongo:27017/exportmate_compose?replicaSet=rs0
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-compose-dev-jwt-secret-minimum-32-chars-ok}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-compose-dev-refresh-secret-min-32-chars}
+      INTEGRATION_ENCRYPTION_KEY: ${INTEGRATION_ENCRYPTION_KEY:-compose-dev-vault-key-minimum-32-characters}
+      AI_SERVICE_URL: http://ai-service:8001
+      AI_INTERNAL_SERVICE_TOKEN: ${AI_INTERNAL_SERVICE_TOKEN:-local-compose-internal-token-32-chars}
+      STORAGE_PROVIDER: local
+      LOCAL_STORAGE_PATH: /app/storage/documents
+    volumes:
+      - backend_storage:/app/storage/documents
+    networks:
+      - internal_net
+
+volumes:
+  mongo_data:
+  redis_data:
+  backend_storage:
+
+networks:
+  internal_net:
+    driver: bridge
