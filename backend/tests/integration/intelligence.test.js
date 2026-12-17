@@ -626,4 +626,103 @@ describe('Phase 7 – Export Intelligence, Compliance, Costing, Market, Risk & A
       else process.env.UN_COMTRADE_API_URL = prevComtrade;
     }
   });
+
+  it('supports Phase 4 structured AI chat, follow-ups, rename/regenerate/soft-delete lifecycle, fallback, and multi-company isolation', async () => {
+    const ownerA = await createAuthenticatedActor(app, { name: 'Chat Owner A', email: 'p4chata@test.com' });
+    const ownerB = await createAuthenticatedActor(app, { name: 'Chat Owner B', email: 'p4chatb@test.com' });
+    const { company: companyA } = await createCompanyWorkspace(app, ownerA.accessToken, { companyName: 'Chat Alpha Co' });
+    const { company: companyB } = await createCompanyWorkspace(app, ownerB.accessToken, { companyName: 'Chat Beta Co' });
+
+    const unauth = await request(app).post('/api/v1/intelligence/assistant/query').send({ question: 'Explain FOB' });
+    expect(unauth.status).toBe(401);
+
+    let turnCounter = 0;
+    setAiServiceClientOverride({
+      queryExportAssistant: async ({ question, conversationHistory }) => {
+        turnCounter += 1;
+        return {
+          available: true,
+          status: 'AVAILABLE',
+          data: {
+            answer: `Answer #${turnCounter} (history=${conversationHistory.length}): ${question}`,
+            generalExplanation: 'FOB places risk on buyer once cargo is loaded on vessel.',
+            suggestedQuestions: ['Compare FOB vs CIF'],
+            missingDataWarnings: ['Verify destination port rules with customs.'],
+            citations: [],
+            provider: 'openai',
+            model: 'gpt-4o-mini',
+            usage: { provider: 'openai', model: 'gpt-4o-mini', inputTokens: 40, outputTokens: 20, totalTokens: 60 },
+            fallbackUsed: false,
+            aiProviderUsed: 'openai',
+            usageMetrics: { provider: 'openai', model: 'gpt-4o-mini', inputTokens: 40, outputTokens: 20, totalTokens: 60 }
+          }
+        };
+      }
+    });
+
+    const first = await request(app)
+      .post('/api/v1/intelligence/assistant/query')
+      .set('Authorization', `Bearer ${ownerA.accessToken}`)
+      .set('x-company-id', companyA._id)
+      .send({ question: 'Explain FOB Incoterms' });
+    expect(first.status).toBe(200);
+    expect(first.body.data.provider).toBe('openai');
+    expect(first.body.data.model).toBe('gpt-4o-mini');
+    expect(first.body.data.fallbackUsed).toBe(false);
+    expect(first.body.data.suggestedQuestions).toContain('Compare FOB vs CIF');
+    const convId = first.body.data.conversationId;
+
+    const second = await request(app)
+      .post('/api/v1/intelligence/assistant/query')
+      .set('Authorization', `Bearer ${ownerA.accessToken}`)
+      .set('x-company-id', companyA._id)
+      .send({ question: 'Compare FOB vs CIF', conversationId: convId });
+    expect(second.status).toBe(200);
+    expect(second.body.data.answer).toContain('history=2');
+
+    const renameRes = await request(app)
+      .patch(`/api/v1/intelligence/assistant/conversations/${convId}`)
+      .set('Authorization', `Bearer ${ownerA.accessToken}`)
+      .set('x-company-id', companyA._id)
+      .send({ title: 'Incoterms Consultation' });
+    expect(renameRes.status).toBe(200);
+    expect(renameRes.body.data.conversation.title).toBe('Incoterms Consultation');
+
+    setAiServiceClientOverride({
+      queryExportAssistant: async () => ({ available: false, status: 'AI_SERVICE_UNAVAILABLE', data: null })
+    });
+    const regenRes = await request(app)
+      .post(`/api/v1/intelligence/assistant/conversations/${convId}/regenerate`)
+      .set('Authorization', `Bearer ${ownerA.accessToken}`)
+      .set('x-company-id', companyA._id)
+      .send({});
+    expect(regenRes.status).toBe(200);
+    expect(regenRes.body.data.fallbackUsed).toBe(true);
+    expect(regenRes.body.data.provider).toBe('AI_SERVICE_UNAVAILABLE');
+
+    const crossGet = await request(app)
+      .get(`/api/v1/intelligence/assistant/conversations/${convId}`)
+      .set('Authorization', `Bearer ${ownerB.accessToken}`)
+      .set('x-company-id', companyB._id);
+    expect(crossGet.status).toBe(404);
+
+    const crossDel = await request(app)
+      .delete(`/api/v1/intelligence/assistant/conversations/${convId}`)
+      .set('Authorization', `Bearer ${ownerB.accessToken}`)
+      .set('x-company-id', companyB._id);
+    expect(crossDel.status).toBe(404);
+
+    const delRes = await request(app)
+      .delete(`/api/v1/intelligence/assistant/conversations/${convId}`)
+      .set('Authorization', `Bearer ${ownerA.accessToken}`)
+      .set('x-company-id', companyA._id);
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.data.deleted).toBe(true);
+
+    const afterDelGet = await request(app)
+      .get(`/api/v1/intelligence/assistant/conversations/${convId}`)
+      .set('Authorization', `Bearer ${ownerA.accessToken}`)
+      .set('x-company-id', companyA._id);
+    expect(afterDelGet.status).toBe(404);
+  });
 });

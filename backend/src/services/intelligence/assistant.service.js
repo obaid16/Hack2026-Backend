@@ -372,23 +372,50 @@ class ExportAssistantService {
     };
   }
 
-  async queryAssistant({ companyId, userId, payload, requestMeta = {} }) {
-    let conversation = null;
-    if (payload.conversationId) {
-      conversation = await AssistantConversation.findOne({
-        _id: payload.conversationId,
-        companyId,
-        userId
-      }).exec();
-      if (!conversation) {
-        throw ApiError.notFound('Assistant conversation not found', 'ASSISTANT_CONVERSATION_NOT_FOUND');
-      }
+  _defaultFollowUps(question = '', hasContext = false) {
+    const q = String(question || '').toLowerCase();
+    if (/\b(incoterm|fob|cif|cfr|exw|ddp|dap)\b/.test(q)) {
+      return [
+        'Compare seller vs buyer obligations under FOB vs CIF.',
+        'Which documents are required for CIF sea shipments?',
+        'Check Incoterms used in my recent quotations.'
+      ];
     }
+    if (/\b(hs\s*code|tariff|classification)\b/.test(q)) {
+      return [
+        'What product details determine an HS classification?',
+        'Which products in my company still await HS verification?'
+      ];
+    }
+    if (hasContext) {
+      return [
+        'Explain my pending export tasks.',
+        'Find discrepancies in my documents.',
+        'Summarize my active shipments.'
+      ];
+    }
+    return [
+      'Explain the export documentation process.',
+      'Compare FOB, CIF, and DDP Incoterms.',
+      'What export payment methods reduce buyer credit risk?'
+    ];
+  }
 
-    const entityType = payload.contextScope?.entityType || conversation?.contextScope?.entityType || '';
-    const entityId = payload.contextScope?.entityId || conversation?.contextScope?.entityId || null;
+  async _executeAssistantTurn({
+    companyId,
+    userId,
+    conversation,
+    question,
+    entityType,
+    entityId,
+    replaceLastAssistantTurn = false,
+    requestMeta = {}
+  }) {
+    const priorMessages = replaceLastAssistantTurn && conversation.messages.length > 0 && conversation.messages[conversation.messages.length - 1]?.role === 'assistant'
+      ? conversation.messages.slice(0, -1)
+      : conversation.messages;
 
-    const priorTurns = (conversation?.messages || [])
+    const priorTurns = (priorMessages || [])
       .slice(-6)
       .map((m) => ({
         role: m.role === 'assistant' ? 'assistant' : 'user',
@@ -397,7 +424,7 @@ class ExportAssistantService {
 
     const retrieved = await this._retrieveTenantContext({ companyId, entityType, entityId });
     const aiRes = await getAiServiceClient().queryExportAssistant({
-      question: payload.question,
+      question,
       verifiedFacts: retrieved.verifiedFacts,
       officialSources: retrieved.officialSources,
       estimatedCalculations: retrieved.estimatedCalculations,
@@ -405,42 +432,177 @@ class ExportAssistantService {
       conversationHistory: priorTurns
     });
 
+    const hasContext =
+      retrieved.verifiedFacts.length > 0 ||
+      retrieved.officialSources.length > 0 ||
+      retrieved.estimatedCalculations.length > 0;
+
     let answerText;
+    let generalExplanation = '';
+    let suggestedQuestions = [];
     let breakdown;
     let citations;
-    let aiProviderUsed;
+    let missingDataWarnings;
+    let provider;
+    let model = null;
     let usageMetrics = null;
+    let fallbackUsed = false;
+    let fallbackReason = null;
 
     if (aiRes.available && aiRes.data?.answer) {
-      answerText = aiRes.data.answer;
+      const data = aiRes.data;
+      answerText = data.answer;
+      generalExplanation = data.generalExplanation || '';
+      suggestedQuestions = Array.isArray(data.suggestedQuestions) && data.suggestedQuestions.length > 0
+        ? data.suggestedQuestions.slice(0, 4)
+        : this._defaultFollowUps(question, hasContext);
+      missingDataWarnings = Array.isArray(data.missingDataWarnings)
+        ? data.missingDataWarnings
+        : data.structuredBreakdown?.missingOrUnavailable || retrieved.missingOrUnavailable;
       breakdown = {
         ...retrieved,
-        ...(aiRes.data.structuredBreakdown || {}),
-        recommendedActions: retrieved.recommendedActions,
+        ...(data.structuredBreakdown || {}),
+        missingOrUnavailable: missingDataWarnings,
+        recommendedActions: retrieved.recommendedActions
       };
-      citations = aiRes.data.citations || [];
-      aiProviderUsed = aiRes.data.aiProviderUsed || 'ai-service';
-      usageMetrics = aiRes.data.usageMetrics || null;
+      citations = Array.isArray(data.citations) ? data.citations : [];
+      provider = data.provider || data.aiProviderUsed || 'ai-service';
+      usageMetrics = data.usage || data.usageMetrics || null;
+      model = data.model ?? usageMetrics?.model ?? null;
+      fallbackUsed = Boolean(
+        data.fallbackUsed ??
+          (provider !== 'openai' && provider !== 'mock-ai')
+      );
+      fallbackReason = data.fallbackReason || null;
     } else {
-      const hasContext =
-        retrieved.verifiedFacts.length > 0 ||
-        retrieved.officialSources.length > 0 ||
-        retrieved.estimatedCalculations.length > 0;
       answerText = hasContext
         ? `AI service is currently unavailable; returning grounded ExportMate summary (${retrieved.verifiedFacts.length} verified records, ${retrieved.officialSources.length} official references, ${retrieved.estimatedCalculations.length} cost estimates).`
         : 'No verified company records or official-source references are available for this query, and the AI service is currently unavailable.';
+      generalExplanation = '';
+      suggestedQuestions = this._defaultFollowUps(question, hasContext);
+      missingDataWarnings =
+        retrieved.missingOrUnavailable.length > 0
+          ? retrieved.missingOrUnavailable
+          : ['Live AI service unavailable; showing deterministic company context only.'];
       breakdown = {
         ...retrieved,
-        aiSuggestions: ['AI interpretation unavailable while AI microservice is offline.'],
+        missingOrUnavailable: missingDataWarnings,
+        aiSuggestions: ['AI interpretation unavailable while AI microservice is offline.']
       };
-      citations = retrieved.verifiedFacts.map((vf) => ({
-        kind: 'VERIFIED_RECORD',
-        label: vf.sourceLabel,
-        id: vf.sourceId
-      }));
-      aiProviderUsed = aiRes.status || 'UNAVAILABLE';
-      usageMetrics = { provider: aiProviderUsed, model: null, inputTokens: 0, outputTokens: 0, totalTokens: 0, costKnown: false };
+      citations = [
+        ...retrieved.verifiedFacts.map((vf) => ({
+          kind: 'VERIFIED_RECORD',
+          label: vf.sourceLabel,
+          id: vf.sourceId
+        })),
+        ...retrieved.officialSources.map((off) => ({
+          kind: 'OFFICIAL_SOURCE',
+          label: off.sourceName,
+          url: off.sourceUrl || ''
+        }))
+      ];
+      provider = aiRes.status || 'AI_SERVICE_UNAVAILABLE';
+      fallbackUsed = true;
+      fallbackReason = aiRes.status || 'AI_SERVICE_UNAVAILABLE';
+      usageMetrics = {
+        provider,
+        model: null,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        costKnown: false
+      };
     }
+
+    const assistantEntry = {
+      role: 'assistant',
+      content: answerText,
+      structuredBreakdown: breakdown,
+      citations,
+      generalExplanation,
+      suggestedQuestions,
+      provider,
+      model,
+      fallbackUsed,
+      fallbackReason,
+      aiProviderUsed: provider,
+      usageMetrics
+    };
+
+    if (replaceLastAssistantTurn) {
+      if (
+        conversation.messages.length > 0 &&
+        conversation.messages[conversation.messages.length - 1]?.role === 'assistant'
+      ) {
+        conversation.messages[conversation.messages.length - 1] = assistantEntry;
+      } else {
+        conversation.messages.push(assistantEntry);
+      }
+    } else {
+      conversation.messages.push({ role: 'user', content: question }, assistantEntry);
+    }
+
+    conversation.lastMessageAt = new Date();
+    await conversation.save();
+
+    await auditService.record({
+      companyId,
+      userId,
+      action: AUDIT_ACTIONS.INTELLIGENCE_ASSISTANT_QUERY,
+      resourceType: 'AssistantConversation',
+      resourceId: conversation._id,
+      metadata: {
+        ...requestMeta,
+        contextEntityType: entityType || null,
+        regenerated: replaceLastAssistantTurn,
+        provider,
+        model,
+        fallbackUsed,
+        aiProviderUsed: provider,
+        usageMetrics,
+        verifiedFactsCount: retrieved.verifiedFacts.length
+      }
+    });
+
+    return {
+      conversationId: String(conversation._id),
+      answer: answerText,
+      suggestedQuestions,
+      verifiedFacts: retrieved.verifiedFacts,
+      officialSources: retrieved.officialSources,
+      generalExplanation,
+      citations,
+      missingDataWarnings,
+      provider,
+      model,
+      usage: usageMetrics,
+      fallbackUsed,
+      ...(fallbackReason ? { fallbackReason } : {}),
+      // Backward-compatible keys preserved for existing callers
+      structuredBreakdown: breakdown,
+      aiProviderUsed: provider,
+      usageMetrics
+    };
+  }
+
+  async queryAssistant({ companyId, userId, payload, requestMeta = {} }) {
+    let conversation = null;
+    if (payload.conversationId) {
+      conversation = await AssistantConversation.findOne({
+        _id: payload.conversationId,
+        companyId,
+        userId,
+        deletedAt: null
+      }).exec();
+      if (!conversation) {
+        throw ApiError.notFound('Assistant conversation not found', 'ASSISTANT_CONVERSATION_NOT_FOUND');
+      }
+    }
+
+    const entityType = payload.contextScope?.entityType ?? conversation?.contextScope?.entityType ?? '';
+    const entityId = payload.contextScope?.entityId !== undefined
+      ? payload.contextScope.entityId
+      : conversation?.contextScope?.entityId ?? null;
 
     if (!conversation) {
       conversation = await AssistantConversation.create({
@@ -455,48 +617,51 @@ class ExportAssistantService {
       });
     }
 
-    conversation.messages.push(
-      { role: 'user', content: payload.question },
-      {
-        role: 'assistant',
-        content: answerText,
-        structuredBreakdown: breakdown,
-        citations,
-        aiProviderUsed,
-        usageMetrics
-      }
-    );
-    conversation.lastMessageAt = new Date();
-    await conversation.save();
-
-    await auditService.record({
+    return this._executeAssistantTurn({
       companyId,
       userId,
-      action: AUDIT_ACTIONS.INTELLIGENCE_ASSISTANT_QUERY,
-      resourceType: 'AssistantConversation',
-      resourceId: conversation._id,
-      metadata: {
-        ...requestMeta,
-        contextEntityType: entityType || null,
-        aiProviderUsed,
-        usageMetrics,
-        verifiedFactsCount: retrieved.verifiedFacts.length
-      }
+      conversation,
+      question: payload.question,
+      entityType,
+      entityId,
+      replaceLastAssistantTurn: false,
+      requestMeta
     });
+  }
 
-    return {
-      conversationId: String(conversation._id),
-      answer: answerText,
-      structuredBreakdown: breakdown,
-      citations,
-      aiProviderUsed,
-      usageMetrics
-    };
+  async regenerateLastResponse({ companyId, userId, conversationId, requestMeta = {} }) {
+    const conversation = await AssistantConversation.findOne({
+      _id: conversationId,
+      companyId,
+      userId,
+      deletedAt: null
+    }).exec();
+    if (!conversation) {
+      throw ApiError.notFound('Assistant conversation not found', 'ASSISTANT_CONVERSATION_NOT_FOUND');
+    }
+
+    const lastUserMessage = [...(conversation.messages || [])]
+      .reverse()
+      .find((m) => m.role === 'user');
+    if (!lastUserMessage) {
+      throw ApiError.unprocessable('No user message found in conversation to regenerate', 'NO_USER_MESSAGE');
+    }
+
+    return this._executeAssistantTurn({
+      companyId,
+      userId,
+      conversation,
+      question: lastUserMessage.content,
+      entityType: conversation.contextScope?.entityType || '',
+      entityId: conversation.contextScope?.entityId || null,
+      replaceLastAssistantTurn: true,
+      requestMeta
+    });
   }
 
   async listConversations({ companyId, userId, query }) {
     const { page, limit } = parsePagination(query);
-    const filter = { companyId, userId };
+    const filter = { companyId, userId, deletedAt: null };
     const skip = (page - 1) * limit;
     const [items, total] = await Promise.all([
       AssistantConversation.find(filter).sort({ lastMessageAt: -1 }).skip(skip).limit(limit).exec(),
@@ -512,12 +677,57 @@ class ExportAssistantService {
     const conv = await AssistantConversation.findOne({
       _id: conversationId,
       companyId,
-      userId
+      userId,
+      deletedAt: null
     }).exec();
     if (!conv) {
       throw ApiError.notFound('Assistant conversation not found', 'ASSISTANT_CONVERSATION_NOT_FOUND');
     }
     return conv;
+  }
+
+  async renameConversation({ companyId, userId, conversationId, title, requestMeta = {} }) {
+    const conv = await AssistantConversation.findOneAndUpdate(
+      { _id: conversationId, companyId, userId, deletedAt: null },
+      { $set: { title: String(title).trim().slice(0, 200) } },
+      { new: true }
+    ).exec();
+    if (!conv) {
+      throw ApiError.notFound('Assistant conversation not found', 'ASSISTANT_CONVERSATION_NOT_FOUND');
+    }
+
+    await auditService.record({
+      companyId,
+      userId,
+      action: AUDIT_ACTIONS.INTELLIGENCE_ASSISTANT_UPDATED,
+      resourceType: 'AssistantConversation',
+      resourceId: conv._id,
+      metadata: { ...requestMeta }
+    });
+
+    return conv;
+  }
+
+  async deleteConversation({ companyId, userId, conversationId, requestMeta = {} }) {
+    const conv = await AssistantConversation.findOneAndUpdate(
+      { _id: conversationId, companyId, userId, deletedAt: null },
+      { $set: { deletedAt: new Date() } },
+      { new: true }
+    ).exec();
+    if (!conv) {
+      throw ApiError.notFound('Assistant conversation not found', 'ASSISTANT_CONVERSATION_NOT_FOUND');
+    }
+
+    await auditService.record({
+      companyId,
+      userId,
+      action: AUDIT_ACTIONS.INTELLIGENCE_ASSISTANT_DELETED,
+      resourceType: 'AssistantConversation',
+      resourceId: conv._id,
+      metadata: { ...requestMeta }
+    });
+
+    return { conversationId: String(conv._id), deleted: true };
   }
 }
 

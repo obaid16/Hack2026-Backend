@@ -9,7 +9,7 @@ const hsCodeReviewSchema = new mongoose.Schema(
       required: true,
       index: true
     },
-    productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: true, index: true },
+    productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', default: null, index: true },
     decision: {
       type: String,
       enum: ['APPROVED', 'REJECTED', 'REQUEST_MORE_DETAILS'],

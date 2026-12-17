@@ -22,7 +22,7 @@ describe('Environment & Cloud Staging Configuration Guards', () => {
 
     const renderPublicNoScheme = loadEnvironment({
       ...baseValidEnv,
-      AI_SERVICE_URL: 'exportmate-ai.onrender.com/internal/',
+      AI_SERVICE_URL: 'exportmate-ai.onrender.com/internal/health',
     });
     expect(renderPublicNoScheme.AI_SERVICE_URL).toBe('https://exportmate-ai.onrender.com');
 
