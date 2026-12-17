@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
+import { env } from '../../config/environment.js';
+import { logger } from '../../config/logger.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { getCategoryMetadata } from '../../constants/documentCategories.js';
 import {
@@ -33,6 +35,53 @@ import { applyManualOverrides, resolveDocumentSourceData } from './mappers/sourc
 import { getPdfRenderer } from './renderers/pdf.renderer.js';
 import { getTemplateRenderer } from './templates/templateRegistry.js';
 import { validateBeforeGeneration } from './validators/preGenerationValidator.js';
+
+const MAX_HISTORY_NOTE_LENGTH = 500;
+const MAX_ERROR_MESSAGE_LENGTH = 900;
+
+/**
+ * Strips absolute paths/stack noise and safely bounds text for Mongoose schema constraints.
+ */
+function sanitizeTextForDb(value, maxLength = MAX_HISTORY_NOTE_LENGTH) {
+  const cleaned = String(value || '')
+    .replace(/[A-Za-z]:\\[^\s'"]+|\/(?:opt|usr|home|var|tmp|app|etc)\/[^\s'"]+/g, '[path]')
+    .replace(/\s+at\s+.+$/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleaned.length <= maxLength) {
+    return cleaned;
+  }
+  return `${cleaned.slice(0, Math.max(0, maxLength - 3))}...`;
+}
+
+function buildSafeRendererFailure(err) {
+  const errorCode = err?.code || 'PDF_GENERATION_FAILED';
+  const rawMessage = String(err?.message || 'Document PDF generation failed');
+  const sanitizedMessage = sanitizeTextForDb(rawMessage, MAX_ERROR_MESSAGE_LENGTH) || 'Document PDF generation failed';
+  const safeNote = sanitizeTextForDb(sanitizedMessage, 450) || `Generation failed (${errorCode})`;
+
+  let httpError = err;
+  if (!(err instanceof ApiError)) {
+    const lower = rawMessage.toLowerCase();
+    if (lower.includes("executable doesn't exist") || lower.includes('failed to launch') || lower.includes('shared libraries')) {
+      httpError = new ApiError(503, sanitizedMessage, 'PDF_RENDERER_UNAVAILABLE');
+    } else if (err?.name === 'TimeoutError' || lower.includes('timed out') || lower.includes('timeout')) {
+      httpError = new ApiError(504, sanitizedMessage, 'PDF_RENDER_TIMEOUT');
+    } else {
+      httpError = new ApiError(500, sanitizedMessage, errorCode);
+    }
+  } else if (rawMessage.length > MAX_ERROR_MESSAGE_LENGTH || env.isProduction) {
+    httpError = new ApiError(err.statusCode, sanitizedMessage, errorCode, err.details || null);
+  }
+
+  return {
+    errorCode: httpError.code || errorCode,
+    errorMessage: sanitizedMessage,
+    historyNote: safeNote,
+    httpError
+  };
+}
 
 class DocumentGenerationService {
   getSupportedTypes() {
@@ -529,38 +578,66 @@ class DocumentGenerationService {
 
       return finalized;
     } catch (err) {
-      await generatedDocumentRepository.updateByIdForCompany(genDoc._id, companyId, {
-        status: GENERATION_STATUS.FAILED,
-        errorCode: err.code || 'PDF_GENERATION_FAILED',
-        errorMessage: err.message || 'Document generation failed',
-        $push: {
-          history: {
-            action: 'GENERATION_FAILED',
-            fromStatus: genDoc.status,
-            toStatus: GENERATION_STATUS.FAILED,
-            generationVersion: genDoc.generationVersion,
-            changedBy: userId,
-            changedAt: new Date(),
-            note: err.message
-          }
-        }
-      });
+      const failure = buildSafeRendererFailure(err);
 
-      await auditService.record({
-        companyId,
-        userId,
-        action: AUDIT_ACTIONS.DOCUMENT_GENERATION_FAILED,
-        resourceType: 'GeneratedDocument',
-        resourceId: genDoc._id,
-        metadata: {
-          ...requestMeta,
+      logger.error(
+        {
+          companyId: String(companyId),
+          generatedDocumentId: String(genDoc._id),
           generatedDocumentNumber: genDoc.generatedDocumentNumber,
-          errorCode: err.code || 'PDF_GENERATION_FAILED',
-          errorMessage: err.message
-        }
-      });
+          errorCode: failure.errorCode,
+          err
+        },
+        'Generated document PDF rendering failed'
+      );
 
-      throw err;
+      try {
+        await generatedDocumentRepository.updateByIdForCompany(genDoc._id, companyId, {
+          status: GENERATION_STATUS.FAILED,
+          errorCode: failure.errorCode,
+          errorMessage: failure.errorMessage,
+          $push: {
+            history: {
+              action: 'GENERATION_FAILED',
+              fromStatus: genDoc.status,
+              toStatus: GENERATION_STATUS.FAILED,
+              generationVersion: genDoc.generationVersion,
+              changedBy: userId,
+              changedAt: new Date(),
+              note: failure.historyNote
+            }
+          }
+        });
+      } catch (persistErr) {
+        logger.error(
+          {
+            companyId: String(companyId),
+            generatedDocumentId: String(genDoc._id),
+            persistErr
+          },
+          'Failed to persist FAILED status on GeneratedDocument after render error'
+        );
+      }
+
+      await auditService
+        .record({
+          companyId,
+          userId,
+          action: AUDIT_ACTIONS.DOCUMENT_GENERATION_FAILED,
+          resourceType: 'GeneratedDocument',
+          resourceId: genDoc._id,
+          metadata: {
+            ...requestMeta,
+            generatedDocumentNumber: genDoc.generatedDocumentNumber,
+            errorCode: failure.errorCode,
+            errorMessage: failure.errorMessage
+          }
+        })
+        .catch((auditErr) => {
+          logger.error({ auditErr, generatedDocumentId: String(genDoc._id) }, 'Failed to write failure audit log');
+        });
+
+      throw failure.httpError;
     }
   }
 
@@ -1063,7 +1140,7 @@ class DocumentGenerationService {
             generationVersion: existing.generationVersion,
             changedBy: userId,
             changedAt: new Date(),
-            note: comment || 'Generated document approved'
+            note: sanitizeTextForDb(comment || 'Generated document approved', MAX_HISTORY_NOTE_LENGTH)
           }
         }
       }
@@ -1125,7 +1202,7 @@ class DocumentGenerationService {
             generationVersion: existing.generationVersion,
             changedBy: userId,
             changedAt: new Date(),
-            note: reason
+            note: sanitizeTextForDb(reason, MAX_HISTORY_NOTE_LENGTH)
           }
         }
       }
@@ -1174,7 +1251,7 @@ class DocumentGenerationService {
             generationVersion: existing.generationVersion,
             changedBy: userId,
             changedAt: new Date(),
-            note: reason || 'Generated document archived'
+            note: sanitizeTextForDb(reason || 'Generated document archived', MAX_HISTORY_NOTE_LENGTH)
           }
         }
       }

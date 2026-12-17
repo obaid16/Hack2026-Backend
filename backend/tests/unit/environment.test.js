@@ -11,7 +11,7 @@ describe('Environment & Cloud Staging Configuration Guards', () => {
     JWT_REFRESH_SECRET: 'dev-refresh-secret-minimum-32-chars-long',
   };
 
-  it('normalizes Render private hostport AI_SERVICE_URL and derives frontendBaseUrl', () => {
+  it('normalizes Render private hostport and public onrender AI_SERVICE_URL cleanly', () => {
     const parsed = loadEnvironment({
       ...baseValidEnv,
       AI_SERVICE_URL: 'exportmate-staging-ai:8001',
@@ -20,6 +20,12 @@ describe('Environment & Cloud Staging Configuration Guards', () => {
     expect(parsed.AI_SERVICE_URL).toBe('http://exportmate-staging-ai:8001');
     expect(parsed.frontendBaseUrl).toBe('https://staging.exportmate.example');
 
+    const renderPublicNoScheme = loadEnvironment({
+      ...baseValidEnv,
+      AI_SERVICE_URL: 'exportmate-ai.onrender.com/internal/',
+    });
+    expect(renderPublicNoScheme.AI_SERVICE_URL).toBe('https://exportmate-ai.onrender.com');
+
     const withExplicitFrontend = loadEnvironment({
       ...baseValidEnv,
       AI_SERVICE_URL: 'https://ai.internal.example:8443',
@@ -27,6 +33,27 @@ describe('Environment & Cloud Staging Configuration Guards', () => {
     });
     expect(withExplicitFrontend.AI_SERVICE_URL).toBe('https://ai.internal.example:8443');
     expect(withExplicitFrontend.frontendBaseUrl).toBe('https://app.exportmate.example');
+  });
+
+  it('rejects identical JWT_SECRET and JWT_REFRESH_SECRET and flags local storage as ephemeral in production', () => {
+    expect(() =>
+      loadEnvironment({
+        ...baseValidEnv,
+        JWT_REFRESH_SECRET: baseValidEnv.JWT_SECRET,
+      })
+    ).toThrow(/JWT_REFRESH_SECRET must be different/i);
+
+    const prodLocal = loadEnvironment({
+      ...baseValidEnv,
+      NODE_ENV: 'production',
+      CORS_ORIGIN: 'https://app.exportmate.example',
+      INTEGRATION_ENCRYPTION_KEY: '01234567890123456789012345678901',
+      AI_SERVICE_URL: 'https://exportmate-ai.onrender.com',
+      AI_INTERNAL_SERVICE_TOKEN: '01234567890123456789012345678901',
+      STORAGE_PROVIDER: 'local',
+    });
+    expect(prodLocal.integrations.objectStorage.durable).toBe(false);
+    expect(prodLocal.integrations.objectStorage.ephemeralWarning).toMatch(/ephemeral/i);
   });
 
   it('reports pending_configuration in queueManager.checkHealth when REDIS_URL is unset', async () => {

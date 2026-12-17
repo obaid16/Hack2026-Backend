@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import { chromium } from 'playwright-core';
 import { env } from '../../../config/environment.js';
+import { logger } from '../../../config/logger.js';
 import { ApiError } from '../../../utils/ApiError.js';
 
 let browserInstance = null;
+let browserLaunchPromise = null;
 let rendererOverride = null;
 let activeRenders = 0;
 const renderWaitQueue = [];
@@ -25,8 +27,14 @@ function releaseRenderSlot() {
 }
 
 function resolveExecutablePath() {
-  if (env.PDF_BROWSER_EXECUTABLE_PATH && fs.existsSync(env.PDF_BROWSER_EXECUTABLE_PATH)) {
-    return env.PDF_BROWSER_EXECUTABLE_PATH;
+  if (env.PDF_BROWSER_EXECUTABLE_PATH) {
+    if (fs.existsSync(env.PDF_BROWSER_EXECUTABLE_PATH)) {
+      return env.PDF_BROWSER_EXECUTABLE_PATH;
+    }
+    logger.warn(
+      { configuredPath: env.PDF_BROWSER_EXECUTABLE_PATH },
+      'Configured PDF_BROWSER_EXECUTABLE_PATH does not exist; falling back to auto-discovery'
+    );
   }
 
   const candidates = [
@@ -44,7 +52,60 @@ function resolveExecutablePath() {
       return candidate;
     }
   }
-  return undefined;
+
+  try {
+    const playwrightBundled = chromium.executablePath();
+    if (playwrightBundled && fs.existsSync(playwrightBundled)) {
+      return playwrightBundled;
+    }
+  } catch {
+    // Playwright executable path resolution unavailable
+  }
+
+  return null;
+}
+
+function classifyPdfRendererError(err) {
+  if (err instanceof ApiError) {
+    return err;
+  }
+
+  const rawMsg = String(err?.message || 'PDF rendering failed');
+  const lower = rawMsg.toLowerCase();
+
+  if (
+    lower.includes('executable doesn\'t exist') ||
+    lower.includes('failed to launch') ||
+    lower.includes('shared libraries') ||
+    lower.includes('error while loading') ||
+    lower.includes('enoent')
+  ) {
+    return new ApiError(
+      503,
+      'PDF rendering service is temporarily unavailable: Chromium browser runtime is missing or failed to start',
+      'PDF_RENDERER_UNAVAILABLE'
+    );
+  }
+
+  if (err?.name === 'TimeoutError' || lower.includes('timed out') || lower.includes('timeout')) {
+    return new ApiError(
+      504,
+      'PDF rendering timed out while generating the document',
+      'PDF_RENDER_TIMEOUT'
+    );
+  }
+
+  const sanitizedSummary = rawMsg
+    .replace(/[A-Za-z]:\\[^\s'"]+|\/(?:opt|usr|home|var|tmp|app|etc)\/[^\s'"]+/g, '[path]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240);
+
+  return new ApiError(
+    500,
+    sanitizedSummary ? `PDF rendering failed: ${sanitizedSummary}` : 'PDF rendering failed',
+    'PDF_RENDER_FAILED'
+  );
 }
 
 async function getBrowser() {
@@ -52,13 +113,36 @@ async function getBrowser() {
     return browserInstance;
   }
 
-  const executablePath = resolveExecutablePath();
-  browserInstance = await chromium.launch({
-    headless: true,
-    executablePath,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
-  });
-  return browserInstance;
+  if (!browserLaunchPromise) {
+    browserLaunchPromise = (async () => {
+      const executablePath = resolveExecutablePath();
+      if (!executablePath) {
+        throw new ApiError(
+          503,
+          'PDF rendering service is temporarily unavailable: Chromium browser executable is not installed on this runtime',
+          'PDF_RENDERER_UNAVAILABLE'
+        );
+      }
+
+      const launched = await chromium.launch({
+        headless: true,
+        executablePath,
+        timeout: env.PDF_RENDER_TIMEOUT_MS,
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
+      });
+      launched.once('disconnected', () => {
+        if (browserInstance === launched) {
+          browserInstance = null;
+        }
+      });
+      browserInstance = launched;
+      return launched;
+    })().finally(() => {
+      browserLaunchPromise = null;
+    });
+  }
+
+  return browserLaunchPromise;
 }
 
 class PlaywrightPdfRenderer {
@@ -113,11 +197,15 @@ class PlaywrightPdfRenderer {
 
       return Buffer.from(pdfBuffer);
     } catch (err) {
-      throw new ApiError(
-        500,
-        `PDF rendering failed: ${err.message}`,
-        'PDF_RENDER_FAILED'
+      logger.error(
+        {
+          documentNumber,
+          errCode: err?.code || null,
+          errMessage: err?.message || 'PDF rendering failed'
+        },
+        'PDF renderer failed during HTML-to-PDF generation'
       );
+      throw classifyPdfRendererError(err);
     } finally {
       if (context) {
         await context.close().catch(() => {});

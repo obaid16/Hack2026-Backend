@@ -944,4 +944,74 @@ describe('Phase 5 – Intelligent Document Generation & PDF Engine', () => {
       .set('x-company-id', companyB._id);
     expect(crossDl.status).toBe(404);
   });
+
+  it('bounds >500-char PDF renderer errors safely in Mongoose history.note, strips host paths, and maps missing browser or timeouts to 503/504 instead of 422 DB_VALIDATION_ERROR', async () => {
+    const owner = await createAuthenticatedActor(app, {
+      name: 'PDF Failure Owner',
+      email: 'p5failbounds@test.com'
+    });
+    const { company } = await createCompanyWorkspace(app, owner.accessToken, {
+      companyName: 'Resilient PDF Exports Ltd'
+    });
+    const trade = await seedTradeWorkspace(owner.accessToken, company._id);
+
+    // 1. Browser missing executable > 500 chars -> 503 PDF_RENDERER_UNAVAILABLE (never 422 DB_VALIDATION_ERROR)
+    const longMissingExeMsg =
+      "browserType.launch: Executable doesn't exist at /opt/render/.cache/ms-playwright/chromium-1140/chrome-linux/chrome " +
+      'Please run `npx playwright install` to download new browsers. ' +
+      'X'.repeat(650);
+    setPdfRendererOverride({
+      renderHtmlToPdf: async () => {
+        throw new Error(longMissingExeMsg);
+      }
+    });
+
+    const missingExeRes = await request(app)
+      .post('/api/v1/document-generation/generate')
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .set('x-company-id', company._id)
+      .send({
+        documentType: 'PROFORMA_INVOICE',
+        sourceEntityType: 'QUOTATION',
+        sourceEntityId: trade.quotation._id
+      });
+    expect(missingExeRes.status).toBe(503);
+    expect(missingExeRes.body.error.code).toBe('PDF_RENDERER_UNAVAILABLE');
+    expect(missingExeRes.body.error.message).not.toContain('/opt/render');
+
+    // 2. Browser launch / render timeout -> 504 PDF_RENDER_TIMEOUT
+    setPdfRendererOverride({
+      renderHtmlToPdf: async () => {
+        const timeoutErr = new Error('page.pdf: Timeout 30000ms exceeded waiting for Chromium');
+        timeoutErr.name = 'TimeoutError';
+        throw timeoutErr;
+      }
+    });
+
+    const timeoutRes = await request(app)
+      .post('/api/v1/document-generation/generate')
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .set('x-company-id', company._id)
+      .send({
+        documentType: 'COMMERCIAL_INVOICE',
+        sourceEntityType: 'SHIPMENT',
+        sourceEntityId: trade.shipment._id
+      });
+    expect(timeoutRes.status).toBe(504);
+    expect(timeoutRes.body.error.code).toBe('PDF_RENDER_TIMEOUT');
+
+    // 3. Verify FAILED records were persisted cleanly with bounded history[].note <= 500 chars
+    const failedList = await request(app)
+      .get('/api/v1/document-generation?status=FAILED')
+      .set('Authorization', `Bearer ${owner.accessToken}`)
+      .set('x-company-id', company._id);
+    expect(failedList.status).toBe(200);
+    expect(failedList.body.data.generatedDocuments).toHaveLength(2);
+    for (const doc of failedList.body.data.generatedDocuments) {
+      const failEntry = doc.history.find((h) => h.action === 'GENERATION_FAILED');
+      expect(failEntry).toBeTruthy();
+      expect(failEntry.note.length).toBeLessThanOrEqual(500);
+      expect(failEntry.note).not.toContain('/opt/render');
+    }
+  });
 });

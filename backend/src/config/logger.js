@@ -25,7 +25,12 @@ const redactPaths = [
   '*.JWT_SECRET',
   '*.JWT_REFRESH_SECRET',
   '*.INTEGRATION_ENCRYPTION_KEY',
-  '*.OPENAI_API_KEY'
+  '*.AI_INTERNAL_SERVICE_TOKEN',
+  '*.INTERNAL_SERVICE_TOKEN',
+  '*.OPENAI_API_KEY',
+  '*.MONGODB_URI',
+  '*.REDIS_URL',
+  '*.AWS_SECRET_ACCESS_KEY'
 ];
 
 const transport =
