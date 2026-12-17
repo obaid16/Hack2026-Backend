@@ -10,24 +10,32 @@ let server;
 
 async function startServer() {
   try {
-    await connectDatabase(env.MONGODB_URI);
-
     const app = createApp();
-    server = app.listen(env.PORT, () => {
-      logger.info(
-        {
-          port: env.PORT,
-          env: env.NODE_ENV,
-          docsUrl: `${env.APP_BASE_URL}/api/v1/docs`,
-          integrations: Object.fromEntries(
-            Object.entries(env.integrations).map(([k, v]) => [k, v.status])
-          )
-        },
-        'ExportMate AI backend listening'
-      );
+    // Bind the HTTP listener before connecting to MongoDB so platform port
+    // scanners and liveness probes respond immediately during cold starts.
+    server = await new Promise((resolve, reject) => {
+      const instance = app.listen(env.PORT, '0.0.0.0', () => resolve(instance));
+      instance.once('error', reject);
     });
+
+    logger.info(
+      {
+        port: env.PORT,
+        env: env.NODE_ENV,
+        docsUrl: `${env.APP_BASE_URL}/api/v1/docs`,
+        integrations: Object.fromEntries(
+          Object.entries(env.integrations).map(([k, v]) => [k, v.status])
+        )
+      },
+      'ExportMate AI backend listening'
+    );
+
+    await connectDatabase(env.MONGODB_URI);
   } catch (err) {
     logger.fatal({ err }, 'Failed to start ExportMate AI backend');
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
     process.exit(1);
   }
 }

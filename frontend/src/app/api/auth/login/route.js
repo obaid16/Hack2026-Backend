@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import {
   backendJsonRequest,
   errorJsonResponse,
+  isBackendTimeoutError,
   isSecureRequest,
   readServerAuthCookies,
   setAuthCookies,
@@ -86,6 +87,13 @@ export async function POST(request) {
 
     return response;
   } catch (err) {
+    if (isBackendTimeoutError(err)) {
+      return errorJsonResponse(
+        504,
+        'Authentication service timed out while waking or connecting. Please retry shortly.',
+        'GATEWAY_TIMEOUT'
+      );
+    }
     return errorJsonResponse(502, err?.message || 'Unable to connect to authentication service');
   }
 }

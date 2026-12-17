@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server';
 import {
   clearAuthCookies,
+  createBackendTimeoutSignal,
   errorJsonResponse,
   getBackendBaseUrl,
+  isBackendTimeoutError,
   isSecureRequest,
   readServerAuthCookies,
   refreshAccessTokens,
@@ -57,11 +59,19 @@ async function handleProxy(request, context) {
       headers.set('x-company-id', String(activeCompanyId));
     }
 
+    const isLongOperation =
+      Boolean(incomingContentType?.includes('multipart/form-data')) ||
+      targetPath.includes('generate') ||
+      targetPath.includes('process') ||
+      targetPath.includes('validation') ||
+      targetPath.includes('copilot');
+
     return fetch(targetUrl, {
       method,
       headers,
       ...(bodyBuffer ? { body: bodyBuffer } : {}),
       cache: 'no-store',
+      signal: createBackendTimeoutSignal(isLongOperation ? 45000 : 25000),
     });
   };
 
@@ -126,6 +136,13 @@ async function handleProxy(request, context) {
 
     return response;
   } catch (err) {
+    if (isBackendTimeoutError(err)) {
+      return errorJsonResponse(
+        504,
+        'Backend service timed out while responding. If hosted on a cold instance, wait a moment and retry.',
+        'GATEWAY_TIMEOUT'
+      );
+    }
     return errorJsonResponse(502, err?.message || 'Backend service unavailable', 'BAD_GATEWAY');
   }
 }

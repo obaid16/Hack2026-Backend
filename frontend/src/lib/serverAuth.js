@@ -4,6 +4,28 @@ import { NextResponse } from 'next/server';
 export const ACCESS_COOKIE = 'em_access';
 export const REFRESH_COOKIE = 'em_refresh';
 export const COMPANY_COOKIE = 'em_company_id';
+export const DEFAULT_BACKEND_TIMEOUT_MS = Number(process.env.BACKEND_TIMEOUT_MS || 20000);
+
+/**
+ * Builds an AbortSignal that aborts upstream fetches after the configured timeout.
+ */
+export function createBackendTimeoutSignal(timeoutMs = DEFAULT_BACKEND_TIMEOUT_MS) {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.timeout(timeoutMs);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error('Upstream backend request timed out')), timeoutMs);
+  if (typeof timer.unref === 'function') timer.unref();
+  return controller.signal;
+}
+
+/**
+ * Detects whether an upstream fetch error was triggered by a timeout/abort.
+ */
+export function isBackendTimeoutError(err) {
+  if (!err) return false;
+  return err.name === 'TimeoutError' || err.name === 'AbortError' || err.code === 'ABORT_ERR';
+}
 
 export function getBackendBaseUrl() {
   return (process.env.BACKEND_INTERNAL_URL || 'http://127.0.0.1:5000/api/v1').replace(/\/+$/, '');
@@ -103,6 +125,7 @@ export async function refreshAccessTokens(refreshToken) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refreshToken }),
       cache: 'no-store',
+      signal: createBackendTimeoutSignal(),
     });
     if (!res.ok) return null;
     const payload = await parseJsonSafe(res);
@@ -127,7 +150,7 @@ export function readServerAuthCookies() {
   };
 }
 
-export async function backendJsonRequest(path, { method = 'GET', accessToken, companyId, body } = {}) {
+export async function backendJsonRequest(path, { method = 'GET', accessToken, companyId, body, timeoutMs } = {}) {
   const headers = {
     'Content-Type': 'application/json',
   };
@@ -139,6 +162,7 @@ export async function backendJsonRequest(path, { method = 'GET', accessToken, co
     headers,
     ...(body !== undefined ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}),
     cache: 'no-store',
+    signal: createBackendTimeoutSignal(timeoutMs),
   });
   const payload = await parseJsonSafe(res);
   return { res, payload };
