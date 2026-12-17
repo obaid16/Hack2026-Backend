@@ -1,13 +1,12 @@
 services:
-  # 1. Main Node.js Express Backend API
+  # 1. Main Node.js Express Backend API (Docker runtime includes Debian Chromium + fonts for PDF generation)
   - type: web
     name: exportmate-staging-api
-    runtime: node
+    runtime: docker
     plan: starter
     rootDir: backend
-    buildCommand: npm ci && npx playwright-core install chromium || npm ci
-    startCommand: npm start
-    healthCheckPath: /health
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/v1/health/live
     envVars:
       - key: NODE_ENV
         value: production
@@ -73,14 +72,14 @@ services:
       - key: SENTRY_DSN
         sync: false
 
-  # 2. Dedicated BullMQ Background Worker
+  # 2. Dedicated BullMQ Background Worker (Docker runtime includes Chromium for background PDF/validation reports)
   - type: worker
     name: exportmate-staging-worker
-    runtime: node
+    runtime: docker
     plan: starter
     rootDir: backend
-    buildCommand: npm ci
-    startCommand: npm run worker
+    dockerfilePath: ./Dockerfile
+    dockerCommand: npm run worker
     envVars:
       - key: NODE_ENV
         value: production

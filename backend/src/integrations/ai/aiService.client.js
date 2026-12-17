@@ -1,29 +1,215 @@
 import { env } from '../../config/environment.js';
+import { logger } from '../../config/logger.js';
 import { ApiError } from '../../utils/ApiError.js';
 
 let clientOverride = null;
 
-class HttpAiServiceClient {
+function sanitizeTargetOrigin(rawUrl) {
+  if (!rawUrl) return null;
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
+function classifyNetworkFailure(err, timeoutMs) {
+  const causeCode = err?.cause?.code || err?.code || null;
+  const causeMessage = err?.cause?.message || err?.message || 'Unknown network failure';
+
+  if (err?.name === 'TimeoutError' || err?.name === 'AbortError' || causeCode === 'UND_ERR_CONNECT_TIMEOUT' || causeCode === 'UND_ERR_HEADERS_TIMEOUT') {
+    return {
+      category: 'TIMEOUT',
+      statusCode: 504,
+      errorCode: 'AI_SERVICE_TIMEOUT',
+      causeCode,
+      message: `AI microservice request timed out after ${timeoutMs}ms`
+    };
+  }
+
+  if (causeCode === 'ERR_INVALID_URL' || err?.code === 'ERR_INVALID_URL' || /invalid url/i.test(causeMessage)) {
+    return {
+      category: 'INVALID_URL',
+      statusCode: 503,
+      errorCode: 'AI_SERVICE_INVALID_URL',
+      causeCode: causeCode || 'ERR_INVALID_URL',
+      message: 'AI microservice URL configuration is invalid'
+    };
+  }
+
+  if (causeCode === 'ENOTFOUND' || causeCode === 'EAI_AGAIN') {
+    return {
+      category: 'DNS_FAILURE',
+      statusCode: 503,
+      errorCode: 'AI_SERVICE_DNS_ERROR',
+      causeCode,
+      message: `AI microservice host lookup failed (${causeCode})`
+    };
+  }
+
+  return {
+    category: 'CONNECTION_FAILURE',
+    statusCode: 503,
+    errorCode: 'AI_SERVICE_CONNECTION_ERROR',
+    causeCode,
+    message: causeCode
+      ? `AI microservice unavailable (${causeCode})`
+      : `AI microservice is unavailable: ${causeMessage}`
+  };
+}
+
+export class HttpAiServiceClient {
+  constructor({
+    getBaseUrl = () => env.AI_SERVICE_URL,
+    getToken = () => env.AI_INTERNAL_SERVICE_TOKEN,
+    getTimeoutMs = () => env.AI_SERVICE_TIMEOUT_MS
+  } = {}) {
+    this._getBaseUrl = getBaseUrl;
+    this._getToken = getToken;
+    this._getTimeoutMs = getTimeoutMs;
+  }
+
   isConfigured() {
-    return Boolean(env.AI_SERVICE_URL && env.AI_INTERNAL_SERVICE_TOKEN);
+    return Boolean(this._getBaseUrl() && this._getToken());
+  }
+
+  getConfigSummary() {
+    return {
+      enabled: env.AI_PROCESSING_ENABLED,
+      configured: this.isConfigured(),
+      tokenConfigured: Boolean(this._getToken()),
+      targetOrigin: sanitizeTargetOrigin(this._getBaseUrl()),
+      timeoutMs: this._getTimeoutMs()
+    };
+  }
+
+  _buildUrl(path) {
+    const base = (this._getBaseUrl() || '').trim().replace(/\/+$/, '');
+    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+    return `${base}${normalizedPath}`;
+  }
+
+  async _requestJson(path, { method = 'POST', payload, timeoutMs = this._getTimeoutMs(), includeAuth = true } = {}) {
+    const url = this._buildUrl(path);
+    const targetOrigin = sanitizeTargetOrigin(url);
+
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(url);
+      if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+        throw Object.assign(new Error('Unsupported protocol'), { code: 'ERR_INVALID_URL' });
+      }
+    } catch (urlErr) {
+      const classified = classifyNetworkFailure(urlErr, timeoutMs);
+      logger.error({ category: classified.category, path }, classified.message);
+      throw new ApiError(classified.statusCode, classified.message, classified.errorCode);
+    }
+
+    const headers = {};
+    if (method !== 'GET' && method !== 'HEAD') {
+      headers['Content-Type'] = 'application/json';
+    }
+    const token = this._getToken();
+    if (includeAuth && token) {
+      headers['X-Internal-Service-Token'] = token;
+    }
+
+    let response;
+    try {
+      response = await fetch(url, {
+        method,
+        headers,
+        ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+    } catch (err) {
+      const classified = classifyNetworkFailure(err, timeoutMs);
+      logger.warn(
+        {
+          category: classified.category,
+          errorCode: classified.errorCode,
+          causeCode: classified.causeCode,
+          targetOrigin,
+          path,
+          timeoutMs
+        },
+        classified.message
+      );
+      throw new ApiError(classified.statusCode, classified.message, classified.errorCode, {
+        category: classified.category,
+        ...(classified.causeCode ? { causeCode: classified.causeCode } : {})
+      });
+    }
+
+    const rawText = await response.text();
+    let body = null;
+    if (rawText) {
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        logger.warn(
+          { category: 'INVALID_RESPONSE', httpStatus: response.status, targetOrigin, path },
+          'AI microservice returned malformed JSON'
+        );
+        throw new ApiError(502, 'AI microservice returned an invalid JSON response', 'AI_SERVICE_INVALID_RESPONSE', {
+          category: 'INVALID_RESPONSE',
+          httpStatus: response.status
+        });
+      }
+    } else if (response.ok) {
+      throw new ApiError(502, 'AI microservice returned an empty response', 'AI_SERVICE_INVALID_RESPONSE', {
+        category: 'INVALID_RESPONSE',
+        httpStatus: response.status
+      });
+    }
+
+    if (!response.ok) {
+      const errCode = body?.error?.code || (response.status === 401 || response.status === 403 ? 'AI_AUTH_ERROR' : 'AI_PROCESSING_ERROR');
+      const errMsg =
+        body?.error?.message || `AI microservice returned HTTP ${response.status}`;
+      logger.warn(
+        { category: response.status === 401 || response.status === 403 ? 'AUTH_ERROR' : 'HTTP_ERROR', httpStatus: response.status, errCode, targetOrigin, path },
+        errMsg
+      );
+      throw new ApiError(response.status, errMsg, errCode, body?.error?.details || null);
+    }
+
+    return body;
   }
 
   async checkHealth() {
-    if (!env.AI_SERVICE_URL) {
-      return { reachable: false, status: 'pending_configuration' };
+    const baseUrl = this._getBaseUrl();
+    if (!baseUrl) {
+      return {
+        reachable: false,
+        status: 'pending_configuration',
+        configured: false,
+        targetOrigin: null
+      };
     }
     try {
-      const response = await fetch(`${env.AI_SERVICE_URL.replace(/\/$/, '')}/internal/health`, {
+      const data = await this._requestJson('/internal/health', {
         method: 'GET',
-        signal: AbortSignal.timeout(5000)
+        timeoutMs: 5000,
+        includeAuth: false
       });
-      if (!response.ok) {
-        return { reachable: false, status: 'unhealthy', httpStatus: response.status };
-      }
-      const data = await response.json();
-      return { reachable: true, status: 'healthy', details: data };
+      return {
+        reachable: true,
+        status: 'healthy',
+        configured: this.isConfigured(),
+        targetOrigin: sanitizeTargetOrigin(baseUrl),
+        details: data
+      };
     } catch (err) {
-      return { reachable: false, status: 'unreachable', error: err.message };
+      return {
+        reachable: false,
+        status: err.code === 'AI_SERVICE_TIMEOUT' ? 'timeout' : 'unreachable',
+        category: err.details?.category || (err.code === 'AI_SERVICE_TIMEOUT' ? 'TIMEOUT' : 'CONNECTION_FAILURE'),
+        errorCode: err.code || 'AI_SERVICE_UNAVAILABLE',
+        configured: this.isConfigured(),
+        targetOrigin: sanitizeTargetOrigin(baseUrl),
+        error: err.message
+      };
     }
   }
 
@@ -36,45 +222,12 @@ class HttpAiServiceClient {
       );
     }
 
-    const url = `${env.AI_SERVICE_URL.replace(/\/$/, '')}/internal/process-document`;
-
-    let response;
-    try {
-      response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Internal-Service-Token': env.AI_INTERNAL_SERVICE_TOKEN
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(env.AI_SERVICE_TIMEOUT_MS)
-      });
-    } catch (err) {
-      if (err.name === 'TimeoutError' || err.name === 'AbortError') {
-        throw new ApiError(504, 'AI processing request timed out', 'AI_SERVICE_TIMEOUT');
-      }
-      throw new ApiError(
-        503,
-        `AI microservice is unavailable: ${err.message}`,
-        'AI_SERVICE_UNAVAILABLE'
-      );
-    }
-
-    let body = null;
-    try {
-      body = await response.json();
-    } catch {
-      body = null;
-    }
-
-    if (!response.ok) {
-      const errCode = body?.error?.code || 'AI_PROCESSING_ERROR';
-      const errMsg =
-        body?.error?.message || `AI microservice returned HTTP ${response.status}`;
-      throw new ApiError(response.status, errMsg, errCode, body?.error?.details || null);
-    }
-
-    return body;
+    return this._requestJson('/internal/process-document', {
+      method: 'POST',
+      payload,
+      timeoutMs: this._getTimeoutMs(),
+      includeAuth: true
+    });
   }
 
   /**
@@ -90,36 +243,23 @@ class HttpAiServiceClient {
       };
     }
 
-    const url = `${env.AI_SERVICE_URL.replace(/\/$/, '')}/internal/assist-validation`;
     try {
-      const response = await fetch(url, {
+      const data = await this._requestJson('/internal/assist-validation', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Internal-Service-Token': env.AI_INTERNAL_SERVICE_TOKEN
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(10000)
+        payload,
+        timeoutMs: 10000,
+        includeAuth: true
       });
-      if (!response.ok) {
-        return {
-          available: false,
-          status: `HTTP_${response.status}`,
-          summarySuggestion: '',
-          findingSuggestions: []
-        };
-      }
-      const data = await response.json();
       return {
         available: true,
         status: 'PROVIDED',
         summarySuggestion: data?.summarySuggestion || '',
         findingSuggestions: data?.findingSuggestions || []
       };
-    } catch {
+    } catch (err) {
       return {
         available: false,
-        status: 'UNAVAILABLE',
+        status: err.code === 'AI_SERVICE_TIMEOUT' ? 'TIMEOUT' : err.statusCode ? `HTTP_${err.statusCode}` : 'UNAVAILABLE',
         summarySuggestion: '',
         findingSuggestions: []
       };
@@ -130,24 +270,21 @@ class HttpAiServiceClient {
     if (!this.isConfigured()) {
       return { available: false, status: 'AI_SERVICE_NOT_CONFIGURED', data: null };
     }
-    const url = `${env.AI_SERVICE_URL.replace(/\/$/, '')}${path}`;
     try {
-      const response = await fetch(url, {
+      const data = await this._requestJson(path, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Internal-Service-Token': env.AI_INTERNAL_SERVICE_TOKEN
-        },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(timeoutMs)
+        payload,
+        timeoutMs,
+        includeAuth: true
       });
-      if (!response.ok) {
-        return { available: false, status: `HTTP_${response.status}`, data: null };
-      }
-      const data = await response.json();
       return { available: true, status: 'AVAILABLE', data };
-    } catch {
-      return { available: false, status: 'AI_SERVICE_UNAVAILABLE', data: null };
+    } catch (err) {
+      return {
+        available: false,
+        status: err.code || 'AI_SERVICE_UNAVAILABLE',
+        category: err.details?.category || null,
+        data: null
+      };
     }
   }
 

@@ -31,6 +31,13 @@ export async function connectDatabase(uri = env.MONGODB_URI) {
     serverSelectionTimeoutMS: 10000
   });
 
+  if (env.isProduction && mongoose.connection.name === 'test') {
+    logger.warn(
+      { dbName: mongoose.connection.name },
+      'MongoDB connected to default "test" database in production; specify "/exportmate" in MONGODB_URI'
+    );
+  }
+
   replicaSetSupported = await detectReplicaSetSupport();
   logger.info({ replicaSetSupported }, 'MongoDB topology inspected');
 

@@ -4,6 +4,7 @@ import { env } from './config/environment.js';
 import { logger } from './config/logger.js';
 import { queueManager } from './jobs/queueManager.js';
 import { waitForLocalAutomationJobs } from './jobs/automation.jobs.js';
+import { getAiServiceClient } from './integrations/ai/aiService.client.js';
 import { shutdownPdfRenderer } from './services/document-generation/renderers/pdf.renderer.js';
 
 let server;
@@ -23,12 +24,21 @@ async function startServer() {
         port: env.PORT,
         env: env.NODE_ENV,
         docsUrl: `${env.APP_BASE_URL}/api/v1/docs`,
+        aiConfig: getAiServiceClient().getConfigSummary(),
+        objectStorage: env.integrations.objectStorage,
         integrations: Object.fromEntries(
           Object.entries(env.integrations).map(([k, v]) => [k, v.status])
         )
       },
       'ExportMate AI backend listening'
     );
+
+    if (env.integrations.objectStorage.ephemeralWarning) {
+      logger.warn(
+        { provider: env.integrations.objectStorage.provider },
+        env.integrations.objectStorage.ephemeralWarning
+      );
+    }
 
     await connectDatabase(env.MONGODB_URI);
   } catch (err) {

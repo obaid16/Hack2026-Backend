@@ -156,32 +156,61 @@ Never enable public bucket access or public ACLs.
 
 ---
 
-## 8. Render Blueprint Deployment (`render.yaml`)
+## 8. Render Deployment (Separate Repositories & Docker Chromium Runtime)
 
-1. Connect the repository in **Render → Blueprints → New Blueprint Instance** pointing to `render.yaml`.
-2. Generate strong random ≥32-character secrets (do **not** reuse values across keys):
-   - `JWT_SECRET`
-   - `JWT_REFRESH_SECRET` *(must differ from `JWT_SECRET`)*
-   - `INTEGRATION_ENCRYPTION_KEY`
-   - `WEBHOOK_SIGNING_SECRET`
-   - Matching pair: `AI_INTERNAL_SERVICE_TOKEN` (API + Worker) **=** `INTERNAL_SERVICE_TOKEN` (Private AI Service)
-3. Set public URL & origin settings on `exportmate-staging-api`:
-   - `APP_BASE_URL=https://<render-api-service>.onrender.com`
-   - `FRONTEND_BASE_URL=https://<your-vercel-app>.vercel.app`
-   - `CORS_ORIGIN=https://<your-vercel-app>.vercel.app`
-   - *(Playwright Chromium for PDF rendering builds automatically on `exportmate-staging-api` via `buildCommand`.)*
-4. Confirm `exportmate-staging-ai` has `type: pserv` (no public Render `.onrender.com` ingress) and note `render.yaml` `fromService.property: hostport` is automatically normalized with `http://` by `backend/src/config/environment.js`.
+When deploying from separate GitHub repositories (`obaid16/Hack2026-Backend` and `obaid16/Hack2026-AiServices`) or via `render.yaml`:
+
+### A. Backend Service (`exportmate-api` — `obaid16/Hack2026-Backend`)
+- **Runtime**: **Docker** *(recommended so Chromium + Linux fonts/shared libraries from `backend/Dockerfile` are baked cleanly without requiring privileged root `apt-get` in Render Native Node builds)*
+- **Root Directory**: `backend`
+- **Dockerfile Path**: `./Dockerfile` (relative to `backend/` or `backend/Dockerfile` if root directory is empty)
+- **Health Check Path**: `/api/v1/health/live` (or `/health` once MongoDB Atlas IP access list is active)
+- **Docker note**: `backend/Dockerfile` installs Debian `chromium`, `fonts-liberation`, `ca-certificates`, sets `PDF_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium`, and respects Render's injected `$PORT`.
+
+### B. AI Service (`exportmate-ai` — `obaid16/Hack2026-AiServices`)
+- **Runtime**: Python 3
+- **Root Directory**: *(leave empty / `.`)*
+- **Build Command**: `pip install -r requirements.txt`
+- **Start Command**: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+- **Health Check Path**: `/internal/health`
+
+### C. Secret Synchronization & Required Variables
+Generate strong random >=32-character secrets (do **not** reuse values across keys):
+- Backend (`exportmate-api`):
+  - `NODE_ENV=production`
+  - `MONGODB_URI=mongodb+srv://<user>:<pass>@<cluster>/exportmate?retryWrites=true&w=majority` *(include `/exportmate` DB name)*
+  - `JWT_SECRET`, `JWT_REFRESH_SECRET` *(different, >=32 chars)*
+  - `INTEGRATION_ENCRYPTION_KEY` *(>=32 chars)*
+  - `APP_BASE_URL=https://exportmate-api.onrender.com`
+  - `FRONTEND_BASE_URL=https://hack2026-frontend.vercel.app`
+  - `CORS_ORIGIN=https://hack2026-frontend.vercel.app`
+  - `AI_SERVICE_URL=https://exportmate-ai.onrender.com`
+  - `AI_INTERNAL_SERVICE_TOKEN=<shared-32plus-char-secret>`
+  - `STORAGE_PROVIDER=s3` *(or `local` for temporary staging tests only — local files are ephemeral on Render)*
+- AI Service (`exportmate-ai`):
+  - `APP_ENV=production`
+  - `INTERNAL_SERVICE_TOKEN=<exact-same-32plus-char-secret-as-AI_INTERNAL_SERVICE_TOKEN>`
+  - `ALLOWED_DOCUMENT_DOWNLOAD_ORIGINS=https://exportmate-api.onrender.com` *(plus S3/R2 bucket origin when `STORAGE_PROVIDER=s3`)*
+  - `OCR_PROVIDER=local` *(or `google` / `azure` when credentials are configured)*
+  - `OPENAI_API_KEY` *(optional; without it LLM features report `configured: false` and Backend uses deterministic fallback)*
+
+### D. Deployment Sequence, Verification & Rollback
+1. **Deploy AI Service first** (`exportmate-ai`) and confirm `GET https://exportmate-ai.onrender.com/internal/health` returns `200` with `internalAuthConfigured: true`.
+2. **Deploy Backend second** (`exportmate-api`) after syncing `AI_SERVICE_URL` and `AI_INTERNAL_SERVICE_TOKEN`.
+3. **Verify AI Connectivity**: `GET https://exportmate-api.onrender.com/api/v1/health/dependencies` must report `aiService.reachable: true, status: "healthy"`.
+4. **Verify Chromium PDF Generation**: Create/confirm an Order & generate Proforma Invoice, Commercial Invoice, and Certificate of Origin Draft via `/api/v1/document-generation/generate`; download and confirm `%PDF-` header.
+5. **Rollback Procedure**: In Render Dashboard → service **Events**, select the last green deploy and click **Rollback to this deploy** (do not delete/recreate services).
 
 ---
 
 ## 9. Vercel Frontend Deployment (`frontend/`)
 
-1. Import the repository in **Vercel** with **Root Directory** set to `frontend` (`frontend/vercel.json` is auto-detected).
+1. Import `obaid16/Hack2026-Frontend` in **Vercel** (`vercel.json` is at the repo root).
 2. Configure **Vercel Environment Variables** (Preview/Staging & Production separately):
-   - `BACKEND_INTERNAL_URL=https://<render-api-service>.onrender.com/api/v1`
+   - `BACKEND_INTERNAL_URL=https://exportmate-api.onrender.com/api/v1`
    - `NEXT_PUBLIC_API_BASE_URL=/api/proxy`
    - `NEXT_PUBLIC_APP_NAME=ExportMate AI`
-   - `NEXT_PUBLIC_APP_ENV=staging`
+   - `NEXT_PUBLIC_APP_ENV=production`
    - `COOKIE_SECURE=true`
 3. Verify auth security after deploy:
    - Inspect DevTools → Application → Cookies on login: `em_access`, `em_refresh`, and `em_company_id` must all show **`HttpOnly`**, **`Secure`**, and **`SameSite=Lax`**.
@@ -192,12 +221,11 @@ Never enable public bucket access or public ACLs.
 ## 10. Post-Deploy Staging Acceptance Runbook
 
 Run these checks once all services above report green:
-1. Check `GET https://<render-api-service>.onrender.com/api/v1/health` and `/api/v1/health/ready` → verify MongoDB (`transactionsSupported: true`), Redis, S3/R2, AI Service, Email, and Malware Scanner statuses cleanly.
-2. Open the Render shell (`exportmate-staging-api`) and run:
+1. Check `GET https://exportmate-api.onrender.com/health`, `/api/v1/health/ready`, and `/api/v1/health/dependencies` → verify MongoDB (`name: "exportmate"`, `transactionsSupported: true`), `aiService.reachable: true`, and storage/Redis/email/scanner statuses cleanly.
+2. Open the Render shell (`exportmate-api`) and run:
    ```bash
    npm run indexes:sync
    node scripts/verifyStagingReadiness.js
    ```
-   Confirm exit code **`0`** (`blockers: []`).
-3. Execute complete UI flow on `https://<your-vercel-app>.vercel.app`:
-   - Register → verify email → create company → create Buyer, Supplier, Product → Enquiry → Quotation + Approve → Order + Confirm → Shipment + Milestone → upload scanned PO PDF to S3/R2 → Malware Scan + Google Document AI OCR + OpenAI extraction → Human review approval → Generate Proforma/Commercial/Packing/COO PDFs → Run Cross-Document Validation → Query AI Export Copilot (`OpenAI LLM` badge + token tracking + citations) → Check Notifications & Audit Logs.
+3. Execute complete UI flow on `https://hack2026-frontend.vercel.app`:
+   - Register → create company → create Buyer, Supplier, Product → Enquiry → Quotation + Approve → Order + Confirm → Shipment + Milestone → upload Purchase Order PDF → AI extraction & Human review → Generate Proforma/Commercial/Packing/COO PDFs → Run Cross-Document Validation → Query AI Export Copilot → Check Notifications & Audit Logs.

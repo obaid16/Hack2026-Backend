@@ -223,9 +223,24 @@ export function loadEnvironment(rawEnv = process.env) {
   }
 
   const rawData = parsed.data;
-  const rawAiUrl = (rawData.AI_SERVICE_URL || '').trim();
-  const normalizedAiUrl =
-    rawAiUrl && !/^https?:\/\//i.test(rawAiUrl) ? `http://${rawAiUrl}` : rawAiUrl;
+  let normalizedAiUrl = (rawData.AI_SERVICE_URL || '').trim().replace(/\/+$/, '');
+  if (normalizedAiUrl) {
+    if (!/^https?:\/\//i.test(normalizedAiUrl)) {
+      const useHttps =
+        normalizedAiUrl.includes('.onrender.com') ||
+        (normalizedAiUrl.includes('.') && !normalizedAiUrl.includes(':') && !normalizedAiUrl.startsWith('localhost'));
+      normalizedAiUrl = `${useHttps ? 'https' : 'http'}://${normalizedAiUrl}`;
+    }
+    normalizedAiUrl = normalizedAiUrl.replace(/\/internal\/?$/i, '').replace(/\/+$/, '');
+  }
+  let aiServiceOrigin = null;
+  if (normalizedAiUrl) {
+    try {
+      aiServiceOrigin = new URL(normalizedAiUrl).origin;
+    } catch {
+      aiServiceOrigin = null;
+    }
+  }
   const data = { ...rawData, AI_SERVICE_URL: normalizedAiUrl };
 
   const s3Bucket = data.AWS_S3_BUCKET || data.S3_BUCKET;
@@ -244,6 +259,9 @@ export function loadEnvironment(rawEnv = process.env) {
     aiService: {
       enabled: data.AI_PROCESSING_ENABLED,
       configured: Boolean(data.AI_SERVICE_URL && data.AI_INTERNAL_SERVICE_TOKEN),
+      tokenConfigured: Boolean(data.AI_INTERNAL_SERVICE_TOKEN),
+      targetOrigin: aiServiceOrigin,
+      timeoutMs: data.AI_SERVICE_TIMEOUT_MS,
       status: !data.AI_PROCESSING_ENABLED
         ? 'disabled'
         : data.AI_SERVICE_URL && data.AI_INTERNAL_SERVICE_TOKEN
@@ -260,13 +278,20 @@ export function loadEnvironment(rawEnv = process.env) {
     },
     objectStorage: {
       provider: data.STORAGE_PROVIDER,
+      durable: data.STORAGE_PROVIDER === 's3',
       configured: data.STORAGE_PROVIDER === 'local' ? true : s3Configured,
       status:
         data.STORAGE_PROVIDER === 'local'
           ? 'configured'
           : s3Configured
             ? 'configured'
-            : 'pending_configuration'
+            : 'pending_configuration',
+      ...(data.STORAGE_PROVIDER === 'local' && data.NODE_ENV === 'production'
+        ? {
+            ephemeralWarning:
+              'Local filesystem storage is ephemeral in cloud containers; configure S3/R2 for durable customer document storage.'
+          }
+        : {})
     },
     malwareScanner: {
       provider: data.MALWARE_SCANNER_PROVIDER || null,
