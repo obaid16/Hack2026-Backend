@@ -7,6 +7,31 @@ export const COMPANY_COOKIE = 'em_company_id';
 export const DEFAULT_BACKEND_TIMEOUT_MS = Number(process.env.BACKEND_TIMEOUT_MS || 20000);
 
 /**
+ * Coordinates BFF proxy upstream timeout with Backend and AI service budgets
+ * (e.g., 45s analyzeDocuments / PDF / validation / multipart, 35s intelligence AI).
+ */
+export function resolveProxyTimeoutMs(targetPath = '', contentType = '') {
+  const path = String(targetPath || '').toLowerCase();
+  const isMultipart = String(contentType || '').toLowerCase().includes('multipart/form-data');
+
+  if (
+    isMultipart ||
+    path.includes('intelligence/documents/analyze') ||
+    path.includes('generate') ||
+    path.includes('process') ||
+    path.includes('validation')
+  ) {
+    return 55000;
+  }
+
+  if (path.startsWith('intelligence/') || path.includes('copilot')) {
+    return 45000;
+  }
+
+  return 25000;
+}
+
+/**
  * Builds an AbortSignal that aborts upstream fetches after the configured timeout.
  */
 export function createBackendTimeoutSignal(timeoutMs = DEFAULT_BACKEND_TIMEOUT_MS) {

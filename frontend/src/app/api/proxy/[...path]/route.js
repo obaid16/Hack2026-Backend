@@ -8,6 +8,7 @@ import {
   isSecureRequest,
   readServerAuthCookies,
   refreshAccessTokens,
+  resolveProxyTimeoutMs,
   setAuthCookies,
   verifyCsrfOrigin,
 } from '@/lib/serverAuth';
@@ -59,19 +60,14 @@ async function handleProxy(request, context) {
       headers.set('x-company-id', String(activeCompanyId));
     }
 
-    const isLongOperation =
-      Boolean(incomingContentType?.includes('multipart/form-data')) ||
-      targetPath.includes('generate') ||
-      targetPath.includes('process') ||
-      targetPath.includes('validation') ||
-      targetPath.includes('copilot');
+    const timeoutMs = resolveProxyTimeoutMs(targetPath, incomingContentType);
 
     return fetch(targetUrl, {
       method,
       headers,
       ...(bodyBuffer ? { body: bodyBuffer } : {}),
       cache: 'no-store',
-      signal: createBackendTimeoutSignal(isLongOperation ? 45000 : 25000),
+      signal: createBackendTimeoutSignal(timeoutMs),
     });
   };
 

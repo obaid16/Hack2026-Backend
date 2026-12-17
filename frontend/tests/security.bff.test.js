@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCookieOptions,
   isSecureRequest,
+  resolveProxyTimeoutMs,
   verifyCsrfOrigin,
 } from '@/lib/serverAuth';
 
@@ -60,5 +61,14 @@ describe('BFF CSRF and Cookie Security Controls', () => {
     expect(opts.httpOnly).toBe(true);
     expect(opts.sameSite).toBe('lax');
     expect(opts.secure).toBe(true);
+  });
+
+  it('allocates coordinated timeouts for new /intelligence/* endpoints vs standard CRUD routes', () => {
+    expect(resolveProxyTimeoutMs('intelligence/documents/analyze', 'application/json')).toBe(55000);
+    expect(resolveProxyTimeoutMs('intelligence/hs-code/suggest', 'application/json')).toBe(45000);
+    expect(resolveProxyTimeoutMs('intelligence/compliance/check', 'application/json')).toBe(45000);
+    expect(resolveProxyTimeoutMs('intelligence/insights', 'application/json')).toBe(45000);
+    expect(resolveProxyTimeoutMs('intelligence/assistant/query', 'application/json')).toBe(45000);
+    expect(resolveProxyTimeoutMs('buyers', 'application/json')).toBe(25000);
   });
 });
