@@ -5,7 +5,7 @@ services:
     runtime: node
     plan: starter
     rootDir: backend
-    buildCommand: npm ci && npx playwright-core install chromium --with-deps || npm ci
+    buildCommand: npm ci && npx playwright-core install chromium || npm ci
     startCommand: npm start
     healthCheckPath: /health
     envVars:
