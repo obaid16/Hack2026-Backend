@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, Eye, FileCheck2, Play } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { DataTable } from '@/components/ui/DataTable';
@@ -45,63 +45,79 @@ export default function DocumentGenerationPage() {
   const [previewHtml, setPreviewHtml] = useState('');
   const [previewWarnings, setPreviewWarnings] = useState([]);
 
+  const requestSeqRef = useRef(0);
+
+  const loadReferenceData = useCallback(async () => {
+    if (!activeCompanyId) {
+      setSourceRecords({ ORDER: [], SHIPMENT: [], QUOTATION: [] });
+      return;
+    }
+    const [typesRes, ordRes, shipRes, quotRes] = await Promise.allSettled([
+      apiClient.get('/document-generation/supported-types'),
+      apiClient.get('/orders', { params: { limit: 50 } }),
+      apiClient.get('/shipments', { params: { limit: 50 } }),
+      apiClient.get('/quotations', { params: { limit: 50 } }),
+    ]);
+
+    if (typesRes.status === 'fulfilled' && Array.isArray(typesRes.value?.data?.supportedTypes)) {
+      setSupportedTypes(typesRes.value.data.supportedTypes);
+    }
+
+    setSourceRecords({
+      ORDER:
+        ordRes.status === 'fulfilled'
+          ? (ordRes.value?.data?.orders || []).map((x) => ({
+              id: x._id,
+              label: `${x.orderNumber} (${formatCurrency(x.totalAmount, x.currency)})`,
+            }))
+          : [],
+      SHIPMENT:
+        shipRes.status === 'fulfilled'
+          ? (shipRes.value?.data?.shipments || []).map((x) => ({
+              id: x._id,
+              label: `${x.shipmentNumber} (${x.destinationCountry || 'Dest'})`,
+            }))
+          : [],
+      QUOTATION:
+        quotRes.status === 'fulfilled'
+          ? (quotRes.value?.data?.quotations || []).map((x) => ({
+              id: x._id,
+              label: `${x.quotationNumber} (${formatCurrency(x.totalAmount, x.currency)})`,
+            }))
+          : [],
+    });
+  }, [activeCompanyId]);
+
   const loadData = useCallback(async () => {
     if (!activeCompanyId) {
       setLoading(false);
       return;
     }
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
     setError('');
     try {
-      const [genRes, typesRes, ordRes, shipRes, quotRes] = await Promise.allSettled([
-        apiClient.get('/document-generation', { params: { page, limit: 15 } }),
-        apiClient.get('/document-generation/supported-types'),
-        apiClient.get('/orders', { params: { limit: 50 } }),
-        apiClient.get('/shipments', { params: { limit: 50 } }),
-        apiClient.get('/quotations', { params: { limit: 50 } }),
-      ]);
-
-      if (genRes.status === 'fulfilled') {
-        const res = genRes.value;
-        setRows(res?.data?.generatedDocuments || res?.data?.items || []);
-        setMeta({
-          total: res?.meta?.total ?? 0,
-          totalPages: res?.meta?.totalPages ?? 1,
-        });
-      }
-      if (typesRes.status === 'fulfilled' && Array.isArray(typesRes.value?.data?.supportedTypes)) {
-        setSupportedTypes(typesRes.value.data.supportedTypes);
-      }
-
-      setSourceRecords({
-        ORDER:
-          ordRes.status === 'fulfilled'
-            ? (ordRes.value?.data?.orders || []).map((x) => ({
-                id: x._id,
-                label: `${x.orderNumber} (${formatCurrency(x.totalAmount, x.currency)})`,
-              }))
-            : [],
-        SHIPMENT:
-          shipRes.status === 'fulfilled'
-            ? (shipRes.value?.data?.shipments || []).map((x) => ({
-                id: x._id,
-                label: `${x.shipmentNumber} (${x.destinationCountry || 'Dest'})`,
-              }))
-            : [],
-        QUOTATION:
-          quotRes.status === 'fulfilled'
-            ? (quotRes.value?.data?.quotations || []).map((x) => ({
-                id: x._id,
-                label: `${x.quotationNumber} (${formatCurrency(x.totalAmount, x.currency)})`,
-              }))
-            : [],
+      const res = await apiClient.get('/document-generation', { params: { page, limit: 15 } });
+      if (reqId !== requestSeqRef.current) return;
+      setRows(res?.data?.generatedDocuments || res?.data?.items || []);
+      setMeta({
+        total: res?.meta?.total ?? 0,
+        totalPages: res?.meta?.totalPages ?? 1,
       });
     } catch (err) {
-      setError(err.message);
+      if (reqId === requestSeqRef.current) {
+        setError(err.message);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [activeCompanyId, page]);
+
+  useEffect(() => {
+    loadReferenceData();
+  }, [loadReferenceData]);
 
   useEffect(() => {
     loadData();

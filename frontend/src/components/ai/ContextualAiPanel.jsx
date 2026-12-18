@@ -3,15 +3,13 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
-  AlertTriangle,
   ArrowRight,
   Bot,
-  FileCheck2,
   Loader2,
   Send,
-  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
+import { AiResponseRenderer } from '@/components/ai/AiResponseRenderer';
 import { Modal } from '@/components/ui/Modal';
 import { PERMISSIONS } from '@/constants/permissions';
 import { useAuth } from '@/context/AuthContext';
@@ -160,67 +158,13 @@ export function ContextualAiModal({
             )}
 
             {result && (
-              <div className="space-y-3 rounded-xl border border-surface-border bg-surface-canvas p-4 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-[#082B4C]">
-                    <Bot className="h-4 w-4 text-[#08B6A5]" />
-                    Grounded Copilot Guidance
-                  </span>
-                  <span className="rounded-full border border-surface-border bg-white px-2 py-0.5 text-[10px] font-semibold text-ink-secondary">
-                    Engine: {result.aiProviderUsed || 'grounded_context_synthesis'}
-                  </span>
-                </div>
-
-                {result.aiProviderUsed && result.aiProviderUsed !== 'openai' && (
-                  <p className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
-                    {result.aiProviderUsed === 'UNAVAILABLE' || result.aiProviderUsed === 'AI_SERVICE_UNAVAILABLE'
-                      ? 'Python AI microservice is unreachable; showing verified database summary.'
-                      : result.aiProviderUsed === 'grounded_context_synthesis_fallback'
-                        ? 'External OpenAI request failed or timed out; displaying deterministic database-grounded synthesis.'
-                        : 'External OpenAI LLM is not configured (`OPENAI_API_KEY` missing); displaying deterministic tenant-scoped record synthesis.'}
-                  </p>
-                )}
-
-                <p className="whitespace-pre-wrap leading-relaxed text-ink-primary">
-                  {result.answer}
-                </p>
-
-                {Array.isArray(result.structuredBreakdown?.missingOrUnavailable) &&
-                  result.structuredBreakdown.missingOrUnavailable.length > 0 && (
-                    <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-900">
-                      <p className="mb-1 flex items-center gap-1 font-semibold">
-                        <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                        Missing / Unverified Data
-                      </p>
-                      <ul className="list-disc space-y-0.5 pl-4">
-                        {result.structuredBreakdown.missingOrUnavailable.slice(0, 4).map((m, idx) => (
-                          <li key={idx}>{m}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                {Array.isArray(result.citations) && result.citations.length > 0 && (
-                  <div className="space-y-1.5 pt-1">
-                    <p className="text-[11px] font-semibold text-ink-secondary">Referenced Sources</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {result.citations.slice(0, 6).map((c, idx) => (
-                        <span
-                          key={idx}
-                          className="inline-flex items-center gap-1 rounded-full border border-surface-border bg-white px-2.5 py-0.5 text-[10px] font-medium text-[#082B4C]"
-                        >
-                          <FileCheck2 className="h-3 w-3 text-[#08B6A5]" />
-                          {c.label || c.kind}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <p className="flex items-center gap-1.5 border-t border-surface-border pt-2 text-[10px] text-ink-secondary">
-                  <ShieldCheck className="h-3.5 w-3.5 text-[#08B6A5]" />
-                  Advisory only. Authorized users must review and confirm before modifying commercial or compliance records.
-                </p>
+              <div className="rounded-xl border border-surface-border bg-surface-canvas p-4">
+                <AiResponseRenderer
+                  response={result}
+                  title="Grounded Copilot Guidance"
+                  compact
+                  disclaimer="Advisory only. Authorized users must review and confirm before modifying commercial or compliance records."
+                />
               </div>
             )}
           </>

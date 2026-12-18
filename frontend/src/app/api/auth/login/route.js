@@ -9,6 +9,8 @@ import {
   verifyCsrfOrigin,
 } from '@/lib/serverAuth';
 
+export const maxDuration = 30;
+
 export async function POST(request) {
   const csrfError = verifyCsrfOrigin(request);
   if (csrfError) return csrfError;
@@ -34,6 +36,7 @@ export async function POST(request) {
 
     let memberships = [];
     let activeCompanyId = readServerAuthCookies().companyId || null;
+    let activeCompany = null;
     let activeRole = null;
     let permissions = [];
 
@@ -56,6 +59,7 @@ export async function POST(request) {
           companyId: activeCompanyId,
         });
         if (companyRes.res.ok) {
+          activeCompany = companyRes.payload?.data?.company || null;
           activeRole = companyRes.payload?.data?.membership?.role || null;
           permissions = companyRes.payload?.data?.membership?.permissions || [];
         }
@@ -70,6 +74,7 @@ export async function POST(request) {
           user,
           memberships,
           activeCompanyId,
+          activeCompany,
           activeRole,
           permissions,
         },

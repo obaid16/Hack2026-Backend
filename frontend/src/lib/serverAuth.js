@@ -56,6 +56,13 @@ export function getBackendBaseUrl() {
   return (process.env.BACKEND_INTERNAL_URL || 'http://127.0.0.1:5000/api/v1').replace(/\/+$/, '');
 }
 
+export function isDemoModeEnabled() {
+  return (
+    process.env.ENABLE_DEMO_MODE === 'true' &&
+    Boolean(process.env.DEMO_USER_EMAIL && process.env.DEMO_USER_PASSWORD)
+  );
+}
+
 export function verifyCsrfOrigin(request) {
   const method = (request?.method || 'GET').toUpperCase();
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
@@ -142,8 +149,10 @@ export async function parseJsonSafe(res) {
   }
 }
 
-export async function refreshAccessTokens(refreshToken) {
-  if (!refreshToken) return null;
+export async function refreshAccessTokensDetailed(refreshToken) {
+  if (!refreshToken) {
+    return { ok: false, unauthorized: true, status: 401 };
+  }
   try {
     const res = await fetch(`${getBackendBaseUrl()}/auth/refresh`, {
       method: 'POST',
@@ -152,18 +161,40 @@ export async function refreshAccessTokens(refreshToken) {
       cache: 'no-store',
       signal: createBackendTimeoutSignal(),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      return {
+        ok: false,
+        unauthorized: res.status === 401 || res.status === 403,
+        status: res.status,
+      };
+    }
     const payload = await parseJsonSafe(res);
     const data = payload?.data || {};
     const tokens = data.tokens || data;
-    if (!tokens.accessToken) return null;
+    if (!tokens.accessToken) {
+      return { ok: false, unauthorized: true, status: 401 };
+    }
     return {
+      ok: true,
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken || refreshToken,
     };
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      ok: false,
+      unauthorized: false,
+      status: isBackendTimeoutError(err) ? 504 : 502,
+    };
   }
+}
+
+export async function refreshAccessTokens(refreshToken) {
+  const result = await refreshAccessTokensDetailed(refreshToken);
+  if (!result.ok) return null;
+  return {
+    accessToken: result.accessToken,
+    refreshToken: result.refreshToken,
+  };
 }
 
 export function readServerAuthCookies() {

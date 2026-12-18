@@ -42,16 +42,31 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { AiResponseRenderer } from '@/components/ai/AiResponseRenderer';
 import { MaritimeHeroArtwork } from '@/components/brand/ExportMateLogo';
 import { AppShell } from '@/components/layout/AppShell';
 import { StaggerGrid, StaggerItem, FadeEntrance } from '@/components/motion/MotionPrimitives';
 import { Card, ErrorAlert, PageSkeleton } from '@/components/ui/States';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { PERMISSIONS } from '@/constants/permissions';
+import { DOCUMENT_STATUS } from '@/constants/statuses';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { apiClient } from '@/lib/apiClient';
-import { DEMO_ACCOUNT, populateSampleWorkspace } from '@/lib/demoWorkspace';
+import { populateSampleWorkspace } from '@/lib/demoWorkspace';
+import {
+  aggregateAmountsByCurrency,
+  buildOrderTrendSeriesByCurrency,
+  classifyEnquiryPipeline,
+  classifyOrderPipeline,
+  classifyQuotationPipeline,
+  classifyShipmentPipeline,
+  formatCompactCurrencyAxis,
+  PENDING_DOCUMENT_STATUSES,
+  REVIEW_QUOTATION_STATUSES,
+  TERMINAL_SHIPMENT_STATUSES,
+  VERIFIED_HS_STATUSES,
+} from '@/lib/financials';
 import { formatCurrency, formatDate } from '@/lib/format';
 
 const TradeRouteMap = dynamic(() => import('@/components/maps/TradeRouteMap'), {
@@ -67,12 +82,12 @@ const SHIPMENT_DONUT_COLORS = {
 };
 
 const QUICK_ACTIONS = [
-  { label: 'Create Enquiry', href: '/enquiries', icon: MessageSquareMore, accent: 'text-[#08B6A5]' },
-  { label: 'Create Quotation', href: '/quotations', icon: FileSpreadsheet, accent: 'text-[#082B4C]' },
-  { label: 'Add Buyer', href: '/buyers', icon: UserPlus, accent: 'text-[#078F85]' },
-  { label: 'Create Order', href: '/orders', icon: ShoppingCart, accent: 'text-[#08B6A5]' },
-  { label: 'Add Shipment', href: '/shipments', icon: Ship, accent: 'text-[#082B4C]' },
-  { label: 'Upload Document', href: '/documents', icon: UploadCloud, accent: 'text-[#078F85]' },
+  { label: 'Create Enquiry', href: '/enquiries', icon: MessageSquareMore, accent: 'text-[#08B6A5]', perm: PERMISSIONS.ENQUIRIES_WRITE },
+  { label: 'Create Quotation', href: '/quotations', icon: FileSpreadsheet, accent: 'text-[#082B4C]', perm: PERMISSIONS.QUOTATIONS_WRITE },
+  { label: 'Add Buyer', href: '/buyers', icon: UserPlus, accent: 'text-[#078F85]', perm: PERMISSIONS.BUYERS_WRITE },
+  { label: 'Create Order', href: '/orders', icon: ShoppingCart, accent: 'text-[#08B6A5]', perm: PERMISSIONS.ORDERS_WRITE },
+  { label: 'Add Shipment', href: '/shipments', icon: Ship, accent: 'text-[#082B4C]', perm: PERMISSIONS.SHIPMENTS_WRITE },
+  { label: 'Upload Document', href: '/documents', icon: UploadCloud, accent: 'text-[#078F85]', perm: PERMISSIONS.DOCUMENTS_UPLOAD },
 ];
 
 const SUGGESTED_PROMPTS = [
@@ -87,8 +102,6 @@ export default function DashboardPage() {
     activeCompanyId,
     activeCompany,
     can,
-    login,
-    logout,
     switchCompany,
     refreshSession,
   } = useAuth();
@@ -97,27 +110,27 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [period, setPeriod] = useState('6M');
+  const [chartCurrency, setChartCurrency] = useState('');
   const [shipmentTab, setShipmentTab] = useState('overview'); // 'overview' | 'map'
   const [shipmentSearch, setShipmentSearch] = useState('');
   const [seedingSample, setSeedingSample] = useState(false);
-  const [switchingDemo, setSwitchingDemo] = useState(false);
 
   const [assistantPrompt, setAssistantPrompt] = useState('');
-  const [assistantReply, setAssistantReply] = useState('');
-  const [assistantMeta, setAssistantMeta] = useState(null);
+  const [lastAssistantPrompt, setLastAssistantPrompt] = useState('');
+  const [assistantResponse, setAssistantResponse] = useState(null);
   const [askingAssistant, setAskingAssistant] = useState(false);
   const [assistantError, setAssistantError] = useState('');
 
   const [data, setData] = useState({
-    enquiries: { items: [], total: 0 },
-    shipments: { items: [], total: 0 },
-    quotations: { items: [], total: 0 },
-    orders: { items: [], total: 0 },
-    products: { items: [], total: 0 },
-    documents: { items: [], total: 0 },
-    validations: { items: [], total: 0 },
-    reminders: { items: [], total: 0 },
-    risks: { items: [], total: 0 },
+    enquiries: { items: [], total: 0, status: 'idle', error: '' },
+    shipments: { items: [], total: 0, status: 'idle', error: '' },
+    quotations: { items: [], total: 0, status: 'idle', error: '' },
+    orders: { items: [], total: 0, status: 'idle', error: '' },
+    products: { items: [], total: 0, status: 'idle', error: '' },
+    documents: { items: [], total: 0, status: 'idle', error: '' },
+    validations: { items: [], total: 0, status: 'idle', error: '' },
+    reminders: { items: [], total: 0, status: 'idle', error: '' },
+    risks: { items: [], total: 0, status: 'idle', error: '' },
   });
 
   const canRef = useRef(can);
@@ -135,54 +148,83 @@ export default function DashboardPage() {
       const results = await Promise.allSettled([
         hasPerm(PERMISSIONS.SHIPMENTS_READ)
           ? apiClient.get('/shipments', { params: { limit: 30 } })
-          : Promise.resolve(null),
+          : Promise.resolve({ __forbidden: true }),
         hasPerm(PERMISSIONS.QUOTATIONS_READ)
           ? apiClient.get('/quotations', { params: { limit: 30 } })
-          : Promise.resolve(null),
+          : Promise.resolve({ __forbidden: true }),
         hasPerm(PERMISSIONS.ORDERS_READ)
           ? apiClient.get('/orders', { params: { limit: 50 } })
-          : Promise.resolve(null),
+          : Promise.resolve({ __forbidden: true }),
         hasPerm(PERMISSIONS.PRODUCTS_READ)
           ? apiClient.get('/products', { params: { limit: 30 } })
-          : Promise.resolve(null),
+          : Promise.resolve({ __forbidden: true }),
         hasPerm(PERMISSIONS.DOCUMENTS_VIEW)
           ? apiClient.get('/documents', { params: { limit: 30 } })
-          : Promise.resolve(null),
+          : Promise.resolve({ __forbidden: true }),
         hasPerm(PERMISSIONS.VALIDATIONS_VIEW)
           ? apiClient.get('/validations/runs', { params: { limit: 20 } })
-          : Promise.resolve(null),
+          : Promise.resolve({ __forbidden: true }),
         hasPerm(PERMISSIONS.NOTIFICATIONS_VIEW)
           ? apiClient.get('/reminders', { params: { status: 'PENDING', limit: 15 } })
-          : Promise.resolve(null),
+          : Promise.resolve({ __forbidden: true }),
         hasPerm(PERMISSIONS.INTELLIGENCE_RISK_VIEW)
           ? apiClient.get('/intelligence/risk-assessments', { params: { limit: 10 } })
-          : Promise.resolve(null),
+          : Promise.resolve({ __forbidden: true }),
         hasPerm(PERMISSIONS.ENQUIRIES_READ)
           ? apiClient.get('/enquiries', { params: { limit: 15 } })
-          : Promise.resolve(null),
+          : Promise.resolve({ __forbidden: true }),
       ]);
 
-      const pick = (settled, listKey) => {
-        if (settled.status !== 'fulfilled' || !settled.value) return { items: [], total: 0 };
+      const pick = (settled, listKey, label) => {
+        if (settled.status === 'rejected') {
+          return {
+            items: [],
+            total: 0,
+            status: 'error',
+            error: settled.reason?.message || `Failed to load ${label}`,
+          };
+        }
+        if (!settled.value || settled.value.__forbidden) {
+          return { items: [], total: 0, status: 'forbidden', error: '' };
+        }
         const res = settled.value;
         const raw = res?.data;
         const items =
           (listKey && raw?.[listKey]) || raw?.items || (Array.isArray(raw) ? raw : []);
         const total = res?.meta?.total ?? items.length;
-        return { items, total };
+        return { items, total, status: 'ok', error: '' };
       };
 
-      setData({
-        shipments: pick(results[0], 'shipments'),
-        quotations: pick(results[1], 'quotations'),
-        orders: pick(results[2], 'orders'),
-        products: pick(results[3], 'products'),
-        documents: pick(results[4], 'documents'),
-        validations: pick(results[5], 'validationRuns'),
-        reminders: pick(results[6], 'reminders'),
-        risks: pick(results[7], 'assessments'),
-        enquiries: pick(results[8], 'enquiries'),
-      });
+      const nextData = {
+        shipments: pick(results[0], 'shipments', 'Shipments'),
+        quotations: pick(results[1], 'quotations', 'Quotations'),
+        orders: pick(results[2], 'orders', 'Orders'),
+        products: pick(results[3], 'products', 'Products'),
+        documents: pick(results[4], 'documents', 'Documents'),
+        validations: pick(results[5], 'validationRuns', 'Validations'),
+        reminders: pick(results[6], 'reminders', 'Reminders'),
+        risks: pick(results[7], 'assessments', 'Risk Assessments'),
+        enquiries: pick(results[8], 'enquiries', 'Enquiries'),
+      };
+      setData(nextData);
+
+      const failedLabels = [
+        ['Shipments', nextData.shipments],
+        ['Quotations', nextData.quotations],
+        ['Orders', nextData.orders],
+        ['Products', nextData.products],
+        ['Documents', nextData.documents],
+        ['Validations', nextData.validations],
+        ['Reminders', nextData.reminders],
+        ['Risk Assessments', nextData.risks],
+        ['Enquiries', nextData.enquiries],
+      ]
+        .filter(([, slice]) => slice.status === 'error')
+        .map(([label]) => label);
+
+      if (failedLabels.length > 0) {
+        setError(`Some dashboard sections could not be loaded: ${failedLabels.join(', ')}. Metrics for unavailable sources are hidden.`);
+      }
     } catch (err) {
       setError(err.message || 'Unable to load dashboard operations data');
     } finally {
@@ -213,19 +255,52 @@ export default function DashboardPage() {
     []
   );
 
+  const canViewOrderFinancials =
+    can(PERMISSIONS.ORDERS_READ) && can(PERMISSIONS.ORDERS_VIEW_FINANCIAL);
+  const canViewQuotationFinancials =
+    can(PERMISSIONS.QUOTATIONS_READ) && can(PERMISSIONS.QUOTATIONS_VIEW_FINANCIAL);
+
+  const orderPipeline = useMemo(() => classifyOrderPipeline(data.orders.items), [data.orders.items]);
+  const shipmentPipeline = useMemo(
+    () => classifyShipmentPipeline(data.shipments.items),
+    [data.shipments.items]
+  );
+  const quotationPipeline = useMemo(
+    () => classifyQuotationPipeline(data.quotations.items),
+    [data.quotations.items]
+  );
+  const enquiryPipeline = useMemo(
+    () => classifyEnquiryPipeline(data.enquiries.items),
+    [data.enquiries.items]
+  );
+
+  const activeOrderCurrencySummary = useMemo(
+    () => aggregateAmountsByCurrency(orderPipeline.activeOrders),
+    [orderPipeline.activeOrders]
+  );
+  const completedOrderCurrencySummary = useMemo(
+    () => aggregateAmountsByCurrency(orderPipeline.completedOrders),
+    [orderPipeline.completedOrders]
+  );
+  const openQuotationCurrencySummary = useMemo(
+    () => aggregateAmountsByCurrency(quotationPipeline.openQuotations),
+    [quotationPipeline.openQuotations]
+  );
+
   // D. My Tasks / Needs Attention (strictly backed by real records)
   const needsAttentionTasks = useMemo(() => {
     const tasks = [];
 
     for (const q of data.quotations.items) {
-      if (['DRAFT', 'UNDER_REVIEW'].includes(q.status)) {
+      if (REVIEW_QUOTATION_STATUSES.has(q.status)) {
+        const quoteAmountLabel =
+          canViewQuotationFinancials && !q.financialsRedacted
+            ? formatCurrency(q.totalAmount, q.currency)
+            : 'financial amount restricted';
         tasks.push({
           id: `qt-${q._id}`,
           title: `Approve Quotation ${q.quotationNumber}`,
-          reason: `${q.buyerId?.buyerName || 'Buyer'} quote (${formatCurrency(
-            q.totalAmount,
-            q.currency
-          )}) cannot be finalized until reviewed.`,
+          reason: `${q.buyerId?.buyerName || 'Buyer'} quote (${quoteAmountLabel}) cannot be finalized until reviewed.`,
           status: q.status,
           ctaLabel: 'Review Quotation',
           href: '/quotations',
@@ -234,19 +309,17 @@ export default function DashboardPage() {
       }
     }
 
-    for (const o of data.orders.items) {
+    for (const o of orderPipeline.pendingOrders) {
       const st = o.orderStatus || o.status;
-      if (['DRAFT', 'PO_RECEIVED', 'UNDER_REVIEW', 'NEEDS_CLARIFICATION'].includes(st)) {
-        tasks.push({
-          id: `ord-${o._id}`,
-          title: `Confirm Order ${o.orderNumber}`,
-          reason: `Order for ${o.buyerId?.buyerName || 'buyer'} requires confirmation before scheduling shipment.`,
-          status: st,
-          ctaLabel: 'Confirm Order',
-          href: '/orders',
-          priorityRank: 1,
-        });
-      }
+      tasks.push({
+        id: `ord-${o._id}`,
+        title: `Confirm Order ${o.orderNumber}`,
+        reason: `Order for ${o.buyerId?.buyerName || 'buyer'} requires confirmation before scheduling shipment.`,
+        status: st,
+        ctaLabel: 'Confirm Order',
+        href: '/orders',
+        priorityRank: 1,
+      });
     }
 
     for (const vr of data.validations.items) {
@@ -269,7 +342,13 @@ export default function DashboardPage() {
     }
 
     for (const doc of data.documents.items) {
-      if (['UPLOAD_PENDING', 'UNDER_REVIEW', 'QUARANTINED'].includes(doc.status)) {
+      if (
+        [
+          DOCUMENT_STATUS.UPLOAD_PENDING,
+          DOCUMENT_STATUS.UNDER_REVIEW,
+          DOCUMENT_STATUS.QUARANTINED,
+        ].includes(doc.status)
+      ) {
         tasks.push({
           id: `doc-${doc._id}`,
           title: `Review Document ${doc.documentTitle || doc.originalFileName}`,
@@ -287,7 +366,7 @@ export default function DashboardPage() {
       const etaPassed =
         shp.expectedArrivalDate &&
         new Date(shp.expectedArrivalDate) < new Date() &&
-        !['DELIVERED', 'COMPLETED', 'CANCELLED'].includes(st);
+        !TERMINAL_SHIPMENT_STATUSES.has(st);
 
       if (st === 'ON_HOLD' || etaPassed || st === 'DRAFT') {
         tasks.push({
@@ -319,31 +398,85 @@ export default function DashboardPage() {
     }
 
     return tasks.sort((a, b) => a.priorityRank - b.priorityRank);
-  }, [data]);
+  }, [data, canViewQuotationFinancials, orderPipeline.pendingOrders]);
 
   // C. 4 Core Business Overview KPIs
   const overviewKpis = useMemo(() => {
-    const activeOrders = data.orders.items.filter(
-      (o) => !['CANCELLED', 'COMPLETED'].includes(o.orderStatus || o.status)
-    );
-    const activeShipments = data.shipments.items.filter(
-      (s) => !['DELIVERED', 'COMPLETED', 'CANCELLED'].includes(s.shipmentStatus || s.status)
-    );
     const pendingDocuments = data.documents.items.filter((d) =>
-      ['UPLOAD_PENDING', 'PROCESSING', 'UNDER_REVIEW', 'QUARANTINED'].includes(d.status)
+      PENDING_DOCUMENT_STATUSES.has(d.status)
     );
 
-    const primaryCurrency = activeCompany?.settings?.defaultCurrency || 'USD';
-    const activeOrderValue = activeOrders.reduce((acc, o) => acc + Number(o.totalAmount || 0), 0);
+    let ordersValue = orderPipeline.counts.active;
+    let ordersNote = '';
+    let ordersCurrencyBadges = [];
+
+    if (data.orders.status === 'error') {
+      ordersValue = '—';
+      ordersNote = 'Unable to load orders';
+    } else if (data.orders.status === 'forbidden') {
+      ordersValue = 'Restricted';
+      ordersNote = 'Requires orders:read permission';
+    } else {
+      const ordersSampleLimited = data.orders.total > data.orders.items.length;
+      const finRestricted =
+        !canViewOrderFinancials ||
+        (orderPipeline.activeOrders.length > 0 &&
+          activeOrderCurrencySummary.redactedCount === orderPipeline.activeOrders.length);
+
+      if (finRestricted) {
+        ordersNote = `Financials restricted · ${orderPipeline.counts.pending} pending, ${orderPipeline.counts.completed} completed`;
+      } else if (activeOrderCurrencySummary.totalsByCurrency.length === 1) {
+        const only = activeOrderCurrencySummary.totalsByCurrency[0];
+        ordersNote = `${only.formatted} active · ${orderPipeline.counts.pending} pending · ${orderPipeline.counts.completed} completed`;
+      } else if (activeOrderCurrencySummary.totalsByCurrency.length > 1) {
+        ordersCurrencyBadges = activeOrderCurrencySummary.totalsByCurrency;
+        ordersNote = `Grouped by currency · ${orderPipeline.counts.pending} pending · ${orderPipeline.counts.completed} completed`;
+      } else if (
+        activeOrderCurrencySummary.missingCurrencyCount > 0 ||
+        activeOrderCurrencySummary.invalidAmountCount > 0
+      ) {
+        ordersNote = 'Missing currency or invalid amount on active orders';
+      } else {
+        ordersNote = `${orderPipeline.counts.completed} completed · ${orderPipeline.counts.cancelled} cancelled · ${data.orders.total} total`;
+      }
+
+      if (ordersSampleLimited) {
+        ordersNote += ` (loaded ${data.orders.items.length} of ${data.orders.total})`;
+      }
+    }
+
+    const shipmentsValue =
+      data.shipments.status === 'error'
+        ? '—'
+        : data.shipments.status === 'forbidden'
+        ? 'Restricted'
+        : shipmentPipeline.counts.active;
+    const shipmentsNote =
+      data.shipments.status === 'error'
+        ? 'Unable to load shipments'
+        : data.shipments.status === 'forbidden'
+        ? 'Requires shipments:read permission'
+        : `${shipmentPipeline.counts.delivered} delivered · ${data.shipments.total} total tracked`;
+
+    const docsValue =
+      data.documents.status === 'error'
+        ? '—'
+        : data.documents.status === 'forbidden'
+        ? 'Restricted'
+        : pendingDocuments.length;
+    const docsNote =
+      data.documents.status === 'error'
+        ? 'Unable to load documents'
+        : data.documents.status === 'forbidden'
+        ? 'Requires documents:view permission'
+        : `${data.documents.total} file(s) in private vault`;
 
     return [
       {
         label: 'Active Orders',
-        value: activeOrders.length,
-        note:
-          activeOrders.length > 0
-            ? `${formatCurrency(activeOrderValue, primaryCurrency)} in flight · ${data.orders.total} total`
-            : `${data.orders.total} total orders recorded`,
+        value: ordersValue,
+        note: ordersNote,
+        currencyBadges: ordersCurrencyBadges,
         icon: ShoppingCart,
         href: '/orders',
         accent: 'border-t-[#08B6A5]',
@@ -351,8 +484,8 @@ export default function DashboardPage() {
       },
       {
         label: 'Active Shipments',
-        value: activeShipments.length,
-        note: `${data.shipments.total} total consignments tracked`,
+        value: shipmentsValue,
+        note: shipmentsNote,
         icon: Ship,
         href: '/shipments',
         accent: 'border-t-[#082B4C]',
@@ -360,8 +493,8 @@ export default function DashboardPage() {
       },
       {
         label: 'Pending Documents',
-        value: pendingDocuments.length,
-        note: `${data.documents.total} file(s) in private vault`,
+        value: docsValue,
+        note: docsNote,
         icon: FileText,
         href: '/documents',
         accent: 'border-t-amber-500',
@@ -380,49 +513,42 @@ export default function DashboardPage() {
         iconBg: 'bg-[#DDF7F2] text-[#078F85]',
       },
     ];
-  }, [data, activeCompany, needsAttentionTasks.length]);
+  }, [
+    data.orders,
+    data.shipments,
+    data.documents,
+    orderPipeline,
+    shipmentPipeline,
+    activeOrderCurrencySummary,
+    canViewOrderFinancials,
+    needsAttentionTasks.length,
+  ]);
 
-  // E. Export Activity Trend (strictly real orders)
-  const exportTrendData = useMemo(() => {
-    const now = new Date();
-    const daysCutoff = { '7D': 7, '30D': 30, '6M': 180, '1Y': 365 }[period] || 180;
-    const cutoff = new Date(now.getTime() - daysCutoff * 86400 * 1000);
+  // E. Export Activity Trend (strictly non-cancelled orders, separated by currency)
+  const exportTrendResult = useMemo(
+    () => buildOrderTrendSeriesByCurrency(data.orders.items, period),
+    [data.orders.items, period]
+  );
 
-    const buckets = new Map();
-    const sortedOrders = [...data.orders.items].sort(
-      (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
-    );
-
-    for (const o of sortedOrders) {
-      const dt = new Date(o.createdAt);
-      if (Number.isNaN(dt.getTime()) || dt < cutoff) continue;
-      const key =
-        period === '7D' || period === '30D'
-          ? dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-          : dt.toLocaleDateString('en-US', { month: 'short', year: '2-digit' });
-      const prev = buckets.get(key) || { label: key, exportValue: 0, orderCount: 0 };
-      prev.exportValue += Number(o.totalAmount || 0);
-      prev.orderCount += 1;
-      buckets.set(key, prev);
-    }
-
-    return Array.from(buckets.values());
-  }, [data.orders.items, period]);
+  const activeChartCurrency = exportTrendResult.currencies.includes(chartCurrency)
+    ? chartCurrency
+    : exportTrendResult.currencies[0] || '';
+  const exportTrendData = activeChartCurrency
+    ? exportTrendResult.seriesByCurrency[activeChartCurrency] || []
+    : [];
 
   // F. Shipment Overview Donut + Table + Route Map
   const shipmentStatusData = useMemo(() => {
-    const counts = { 'In Transit': 0, 'At Port': 0, Delivered: 0, Pending: 0 };
-    for (const s of data.shipments.items) {
-      const st = s.shipmentStatus || s.status || 'PLANNED';
-      if (st === 'DELIVERED' || st === 'COMPLETED') counts.Delivered += 1;
-      else if (['IN_TRANSIT', 'DISPATCHED'].includes(st)) counts['In Transit'] += 1;
-      else if (['ARRIVED', 'CUSTOMS_CLEARED', 'CUSTOMS_PROCESSING'].includes(st)) counts['At Port'] += 1;
-      else counts.Pending += 1;
-    }
+    const counts = {
+      'In Transit': shipmentPipeline.counts.inTransit,
+      'At Port': shipmentPipeline.counts.atPort,
+      Delivered: shipmentPipeline.counts.delivered,
+      Pending: shipmentPipeline.counts.pending,
+    };
     return Object.entries(counts)
       .map(([name, value]) => ({ name, value, color: SHIPMENT_DONUT_COLORS[name] }))
       .filter((x) => x.value > 0);
-  }, [data.shipments.items]);
+  }, [shipmentPipeline]);
 
   const tradeMapData = useMemo(() => {
     const markers = [];
@@ -485,9 +611,13 @@ export default function DashboardPage() {
       });
     }
     for (const q of data.quotations.items.slice(0, 4)) {
+      const quoteLabelVal =
+        canViewQuotationFinancials && !q.financialsRedacted
+          ? ` (${formatCurrency(q.totalAmount, q.currency)})`
+          : '';
       events.push({
         id: `act-qt-${q._id}`,
-        label: `Quotation ${q.quotationNumber} (${formatCurrency(q.totalAmount, q.currency)})`,
+        label: `Quotation ${q.quotationNumber}${quoteLabelVal}`,
         meta: q.buyerId?.buyerName || 'Commercial Quotation',
         status: q.status,
         at: q.updatedAt || q.createdAt,
@@ -495,9 +625,13 @@ export default function DashboardPage() {
       });
     }
     for (const o of data.orders.items.slice(0, 4)) {
+      const orderLabelVal =
+        canViewOrderFinancials && !o.financialsRedacted
+          ? ` (${formatCurrency(o.totalAmount, o.currency)})`
+          : '';
       events.push({
         id: `act-ord-${o._id}`,
-        label: `Order ${o.orderNumber} (${formatCurrency(o.totalAmount, o.currency)})`,
+        label: `Order ${o.orderNumber}${orderLabelVal}`,
         meta: o.buyerId?.buyerName || 'Export Order',
         status: o.orderStatus || o.status,
         at: o.updatedAt || o.createdAt,
@@ -529,13 +663,13 @@ export default function DashboardPage() {
       .filter((x) => x.at)
       .sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime())
       .slice(0, 7);
-  }, [data]);
+  }, [data, canViewOrderFinancials, canViewQuotationFinancials]);
 
   // H. Grounded AI Copilot Signals (never invented)
   const aiSignals = useMemo(() => {
     const signals = [];
     const pendingHs = data.products.items.filter(
-      (p) => !p.selectedHsCode || !['VERIFIED', 'APPROVED'].includes(p.hsCodeReviewStatus)
+      (p) => !p.selectedHsCode || !VERIFIED_HS_STATUSES.has(p.hsCodeReviewStatus)
     );
     if (pendingHs.length > 0) {
       signals.push({
@@ -577,7 +711,7 @@ export default function DashboardPage() {
     for (const shp of data.shipments.items) {
       if (
         shp.expectedArrivalDate &&
-        !['DELIVERED', 'COMPLETED', 'CANCELLED'].includes(shp.shipmentStatus || shp.status)
+        !TERMINAL_SHIPMENT_STATUSES.has(shp.shipmentStatus || shp.status)
       ) {
         items.push({
           id: `eta-${shp._id}`,
@@ -588,7 +722,7 @@ export default function DashboardPage() {
         });
       }
     }
-    for (const q of data.quotations.items.filter((x) => ['DRAFT', 'UNDER_REVIEW'].includes(x.status))) {
+    for (const q of quotationPipeline.reviewQuotations) {
       items.push({
         id: `q-${q._id}`,
         title: `Approve Quotation ${q.quotationNumber}`,
@@ -598,24 +732,33 @@ export default function DashboardPage() {
       });
     }
     return items.slice(0, 6);
-  }, [data]);
+  }, [data, quotationPipeline.reviewQuotations]);
+
+  const canUseAssistant = can(PERMISSIONS.INTELLIGENCE_ASSISTANT_USE);
+
+  const visibleQuickActions = useMemo(
+    () => QUICK_ACTIONS.filter((act) => !act.perm || can(act.perm)),
+    [can]
+  );
 
   const handleAskCopilot = async (promptText) => {
+    if (!canUseAssistant) {
+      toast?.error?.('You do not have permission to query the AI Export Copilot.');
+      return;
+    }
     const q = (promptText ?? assistantPrompt).trim();
     if (q.length < 2) return;
+    setLastAssistantPrompt(q);
     setAssistantError('');
     setAskingAssistant(true);
     try {
       const res = await apiClient.post('/intelligence/assistant/query', { question: q });
+      const payload = res?.data || {};
       const msg =
-        res?.data?.answer ||
-        res?.data?.reply ||
+        payload.answer ||
+        payload.reply ||
         'Response received from ExportMate AI Assistant.';
-      setAssistantReply(msg);
-      setAssistantMeta({
-        provider: res?.data?.aiProviderUsed,
-        citations: res?.data?.citations || [],
-      });
+      setAssistantResponse({ ...payload, answer: msg });
       if (!promptText) setAssistantPrompt('');
     } catch (err) {
       setAssistantError(err.message || 'AI assistant request failed');
@@ -637,25 +780,6 @@ export default function DashboardPage() {
     }
   };
 
-  const handleOpenDemoAccount = async () => {
-    if (!login || !logout) return;
-    setSwitchingDemo(true);
-    try {
-      await logout();
-      await login({
-        email: DEMO_ACCOUNT.email,
-        password: DEMO_ACCOUNT.password,
-        rememberMe: true,
-      });
-      toast?.success?.(`Opened ${DEMO_ACCOUNT.companyName} live demo`);
-      await loadDashboard();
-    } catch (err) {
-      toast?.error?.(err.message || 'Unable to switch to demo workspace');
-    } finally {
-      setSwitchingDemo(false);
-    }
-  };
-
   return (
     <AppShell
       title="Export Operations Dashboard"
@@ -666,13 +790,15 @@ export default function DashboardPage() {
       }
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            href="/ai-assistant"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#08B6A5]/40 bg-[#DDF7F2]/60 px-3 py-1.5 text-xs font-semibold text-[#078F85] transition-colors hover:bg-[#DDF7F2]"
-          >
-            <Bot className="h-3.5 w-3.5" />
-            Ask AI Copilot
-          </Link>
+          {canUseAssistant && (
+            <Link
+              href="/ai-assistant"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#08B6A5]/40 bg-[#DDF7F2]/60 px-3 py-1.5 text-xs font-semibold text-[#078F85] transition-colors hover:bg-[#DDF7F2]"
+            >
+              <Bot className="h-3.5 w-3.5" />
+              Ask AI Copilot
+            </Link>
+          )}
           <button
             type="button"
             onClick={loadDashboard}
@@ -705,28 +831,16 @@ export default function DashboardPage() {
             <MaritimeHeroArtwork className="hidden h-24 w-44 shrink-0 rounded-xl border border-surface-border md:block" />
           </div>
 
-          <div className="mt-7 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="mt-7 grid grid-cols-1 gap-3 sm:grid-cols-2">
             <button
               type="button"
-              disabled={seedingSample || switchingDemo}
+              disabled={seedingSample}
               onClick={handlePopulateSampleData}
               className="flex items-center justify-center gap-2 rounded-xl bg-[#08B6A5] px-4 py-3 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#078F85] disabled:opacity-60"
             >
               {seedingSample ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
               {seedingSample ? 'Setting Up Sample Co...' : 'Create Workspace + Sample Data'}
             </button>
-
-            {login && (
-              <button
-                type="button"
-                disabled={seedingSample || switchingDemo}
-                onClick={handleOpenDemoAccount}
-                className="flex items-center justify-center gap-2 rounded-xl bg-[#082B4C] px-4 py-3 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#102B50] disabled:opacity-60"
-              >
-                {switchingDemo ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowRight className="h-4 w-4 text-[#08B6A5]" />}
-                {switchingDemo ? 'Opening Demo...' : 'Open Live Demo Account'}
-              </button>
-            )}
 
             <Link
               href="/company"
@@ -740,7 +854,12 @@ export default function DashboardPage() {
         <div className="space-y-6">
           <ErrorAlert message={error} onRetry={loadDashboard} />
 
-          {data.orders.total === 0 && data.shipments.total === 0 && (
+          {data.orders.status === 'ok' &&
+            data.shipments.status === 'ok' &&
+            data.orders.total === 0 &&
+            data.shipments.total === 0 &&
+            can(PERMISSIONS.ORDERS_WRITE) &&
+            can(PERMISSIONS.BUYERS_WRITE) && (
             <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#8CE2D6] bg-[#DDF7F2]/45 px-5 py-4">
               <div className="space-y-0.5">
                 <p className="text-sm font-bold text-[#082B4C]">
@@ -754,7 +873,7 @@ export default function DashboardPage() {
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
-                  disabled={seedingSample || switchingDemo}
+                  disabled={seedingSample}
                   onClick={handlePopulateSampleData}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#08B6A5] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#078F85] disabled:opacity-60"
                 >
@@ -783,15 +902,17 @@ export default function DashboardPage() {
               <p className="max-w-2xl text-xs leading-relaxed text-ink-secondary">
                 See what needs your attention today, launch common workflows cleanly, or review active shipments and compliance checks.
               </p>
-              <div className="pt-1">
-                <Link
-                  href="/enquiries"
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#08B6A5] px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#078F85]"
-                >
-                  <Plus className="h-4 w-4" />
-                  Create New Enquiry
-                </Link>
-              </div>
+              {can(PERMISSIONS.ENQUIRIES_WRITE) && (
+                <div className="pt-1">
+                  <Link
+                    href="/enquiries"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#08B6A5] px-4 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-[#078F85]"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Create New Enquiry
+                  </Link>
+                </div>
+              )}
             </div>
             <div className="relative z-10 hidden shrink-0 md:block">
               <MaritimeHeroArtwork className="h-28 w-52 rounded-xl border border-surface-border shadow-sm" />
@@ -799,6 +920,7 @@ export default function DashboardPage() {
           </FadeEntrance>
 
           {/* B. Quick Actions */}
+          {visibleQuickActions.length > 0 && (
           <section aria-labelledby="quick-actions-heading">
             <div className="mb-3 flex items-center justify-between">
               <h3 id="quick-actions-heading" className="text-xs font-bold uppercase tracking-wider text-ink-secondary">
@@ -807,7 +929,7 @@ export default function DashboardPage() {
               <span className="text-[11px] text-ink-secondary">Jump directly into a core workflow</span>
             </div>
             <StaggerGrid className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-              {QUICK_ACTIONS.map((act) => {
+              {visibleQuickActions.map((act) => {
                 const Icon = act.icon;
                 return (
                   <StaggerItem key={act.label}>
@@ -825,6 +947,7 @@ export default function DashboardPage() {
               })}
             </StaggerGrid>
           </section>
+          )}
 
           {/* C. 4 Core Business Overview KPIs */}
           <StaggerGrid className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -838,6 +961,18 @@ export default function DashboardPage() {
                     <p className="mt-1.5 text-[28px] font-bold leading-tight tabular-nums text-ink-primary">
                       {card.value}
                     </p>
+                    {Array.isArray(card.currencyBadges) && card.currencyBadges.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1" data-testid="active-order-currency-badges">
+                        {card.currencyBadges.map((entry) => (
+                          <span
+                            key={entry.currency}
+                            className="inline-flex items-center rounded-md border border-[#08B6A5]/30 bg-[#DDF7F2]/60 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[#082B4C]"
+                          >
+                            {entry.formatted}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <p className="mt-1.5 truncate text-[11px] text-ink-secondary">{card.note}</p>
                   </div>
                   <div className={`shrink-0 rounded-xl p-2.5 ${card.iconBg}`}>
@@ -862,6 +997,124 @@ export default function DashboardPage() {
               );
             })}
           </StaggerGrid>
+
+          {/* C2. Currency-Safe Financial & Pipeline Summary */}
+          <Card
+            title="Financial Totals by Currency & Pipeline Status"
+            subtitle="Separate currency totals computed from authorized backend records without cross-currency mixing or assumed FX rates"
+          >
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+              {[
+                {
+                  key: 'active-orders-fin',
+                  title: 'Active Order Book',
+                  subtitle: `${orderPipeline.counts.active} active (${orderPipeline.counts.pending} pending confirmation)`,
+                  sourceStatus: data.orders.status,
+                  hasFinancialPerm: canViewOrderFinancials,
+                  restrictedMsg: 'Restricted (orders:view_financial required)',
+                  unavailableMsg: 'Orders data could not be loaded',
+                  summary: activeOrderCurrencySummary,
+                  emptyMsg: 'No active orders with recorded amounts',
+                  extraNote:
+                    orderPipeline.counts.cancelled > 0
+                      ? `${orderPipeline.counts.cancelled} cancelled order(s) excluded`
+                      : 'Cancelled orders excluded',
+                },
+                {
+                  key: 'completed-orders-fin',
+                  title: 'Completed Order Value',
+                  subtitle: `${orderPipeline.counts.completed} completed order(s)`,
+                  sourceStatus: data.orders.status,
+                  hasFinancialPerm: canViewOrderFinancials,
+                  restrictedMsg: 'Restricted (orders:view_financial required)',
+                  unavailableMsg: 'Orders data could not be loaded',
+                  summary: completedOrderCurrencySummary,
+                  emptyMsg: 'No completed orders recorded yet',
+                  extraNote: 'Includes COMPLETED status orders only',
+                },
+                {
+                  key: 'open-quotations-fin',
+                  title: 'Open Quotation Pipeline',
+                  subtitle:
+                    data.quotations.status === 'ok'
+                      ? `${quotationPipeline.openQuotations.length} open quote(s)${
+                          data.enquiries.status === 'ok'
+                            ? ` · ${enquiryPipeline.outstandingEnquiries.length} outstanding enquiry(s)`
+                            : ''
+                        }`
+                      : data.enquiries.status === 'ok'
+                      ? `${enquiryPipeline.outstandingEnquiries.length} outstanding enquiry(s)`
+                      : 'Quotation pipeline',
+                  sourceStatus: data.quotations.status,
+                  hasFinancialPerm: canViewQuotationFinancials,
+                  restrictedMsg: 'Restricted (quotations:view_financial required)',
+                  unavailableMsg: 'Quotations data could not be loaded',
+                  summary: openQuotationCurrencySummary,
+                  emptyMsg: 'No open quotations (DRAFT, UNDER_REVIEW, APPROVED, SENT)',
+                  extraNote: 'Excludes rejected, expired & order-converted quotes',
+                },
+              ].map((panel) => {
+                const isRedacted =
+                  !panel.hasFinancialPerm ||
+                  (panel.summary.includedCount === 0 && panel.summary.redactedCount > 0);
+                return (
+                  <div
+                    key={panel.key}
+                    data-testid={panel.key}
+                    className="rounded-xl border border-surface-border bg-surface-canvas/50 p-4"
+                  >
+                    <p className="text-xs font-bold text-[#082B4C]">{panel.title}</p>
+                    <p className="mt-0.5 text-[11px] text-ink-secondary">{panel.subtitle}</p>
+
+                    <div className="mt-3 space-y-1.5">
+                      {panel.sourceStatus === 'error' ? (
+                        <p className="text-xs font-medium text-rose-700">{panel.unavailableMsg}</p>
+                      ) : panel.sourceStatus === 'forbidden' ? (
+                        <p className="text-xs font-medium text-slate-600">Access restricted</p>
+                      ) : isRedacted ? (
+                        <p className="text-xs font-medium text-slate-600">{panel.restrictedMsg}</p>
+                      ) : panel.summary.totalsByCurrency.length === 0 ? (
+                        <p className="text-xs text-ink-secondary">{panel.emptyMsg}</p>
+                      ) : (
+                        panel.summary.totalsByCurrency.map((bucket) => (
+                          <div
+                            key={bucket.currency}
+                            className="flex items-center justify-between rounded-lg border border-surface-border bg-white px-3 py-1.5 text-xs"
+                          >
+                            <span className="font-semibold text-ink-secondary">
+                              {bucket.currency} ({bucket.count})
+                            </span>
+                            <span className="font-bold tabular-nums text-[#082B4C]">
+                              {bucket.formatted}
+                            </span>
+                          </div>
+                        ))
+                      )}
+
+                      {(panel.summary.missingCurrencyCount > 0 || panel.summary.invalidAmountCount > 0) && (
+                        <p className="text-[11px] font-medium text-amber-700">
+                          {panel.summary.missingCurrencyCount > 0
+                            ? `${panel.summary.missingCurrencyCount} record(s) omitted (missing currency). `
+                            : ''}
+                          {panel.summary.invalidAmountCount > 0
+                            ? `${panel.summary.invalidAmountCount} record(s) omitted (invalid amount).`
+                            : ''}
+                        </p>
+                      )}
+                    </div>
+                    <p className="mt-2.5 text-[11px] text-ink-secondary">{panel.extraNote}</p>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-3 text-[11px] text-ink-secondary">
+              Note: Multi-currency totals are shown separately without automated FX conversion (company exchange rates are managed in{' '}
+              <Link href="/intelligence?tab=costing" className="font-semibold text-[#078F85] hover:underline">
+                Export Costing &amp; FX
+              </Link>
+              ). Shipment &amp; invoice settlement balances are not tracked separately in this module.
+            </p>
+          </Card>
 
           {/* D. My Tasks / Needs Attention */}
           <section id="needs-attention">
@@ -914,31 +1167,71 @@ export default function DashboardPage() {
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
             <Card
               title="Export Activity"
-              subtitle="Monthly export value based on recorded orders"
+              subtitle={
+                activeChartCurrency
+                  ? `Non-cancelled order value in ${activeChartCurrency} (${period})`
+                  : 'Order activity by currency (excluding cancelled orders)'
+              }
               className="xl:col-span-6"
               action={
-                <div className="inline-flex rounded-lg border border-surface-border bg-surface-canvas p-0.5 text-xs">
-                  {['7D', '30D', '6M', '1Y'].map((rng) => (
-                    <button
-                      key={rng}
-                      type="button"
-                      onClick={() => setPeriod(rng)}
-                      className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
-                        period === rng
-                          ? 'bg-[#08B6A5] text-white shadow-xs'
-                          : 'text-ink-secondary hover:text-ink-primary'
-                      }`}
+                <div className="flex flex-wrap items-center gap-2">
+                  {exportTrendResult.currencies.length > 0 && (
+                    <div
+                      role="group"
+                      aria-label="Chart currency filter"
+                      className="inline-flex rounded-lg border border-surface-border bg-surface-canvas p-0.5 text-xs"
                     >
-                      {rng}
-                    </button>
-                  ))}
+                      {exportTrendResult.currencies.map((cur) => (
+                        <button
+                          key={cur}
+                          type="button"
+                          onClick={() => setChartCurrency(cur)}
+                          className={`rounded-md px-2 py-1 font-semibold transition-colors ${
+                            activeChartCurrency === cur
+                              ? 'bg-[#082B4C] text-white shadow-xs'
+                              : 'text-ink-secondary hover:text-ink-primary'
+                          }`}
+                        >
+                          {cur}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="inline-flex rounded-lg border border-surface-border bg-surface-canvas p-0.5 text-xs">
+                    {['7D', '30D', '6M', '1Y'].map((rng) => (
+                      <button
+                        key={rng}
+                        type="button"
+                        onClick={() => setPeriod(rng)}
+                        className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                          period === rng
+                            ? 'bg-[#08B6A5] text-white shadow-xs'
+                            : 'text-ink-secondary hover:text-ink-primary'
+                        }`}
+                      >
+                        {rng}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               }
             >
-              {exportTrendData.length === 0 ? (
+              {data.orders.status === 'error' ? (
+                <div className="flex h-64 flex-col items-center justify-center text-center text-xs text-rose-700">
+                  <AlertTriangle className="mb-2 h-7 w-7 text-rose-400" />
+                  Order activity data could not be loaded. Click Refresh to retry.
+                </div>
+              ) : data.orders.status === 'forbidden' || !canViewOrderFinancials ? (
                 <div className="flex h-64 flex-col items-center justify-center text-center text-xs text-ink-secondary">
                   <Package className="mb-2 h-7 w-7 text-slate-300" />
-                  No order transactions recorded in the selected window ({period}).
+                  Export order financial chart requires order financial view permissions.
+                </div>
+              ) : exportTrendData.length === 0 ? (
+                <div className="flex h-64 flex-col items-center justify-center text-center text-xs text-ink-secondary">
+                  <Package className="mb-2 h-7 w-7 text-slate-300" />
+                  {exportTrendResult.excludedInvalidCount > 0
+                    ? `No valid currency-tagged order transactions found in ${period} (${exportTrendResult.excludedInvalidCount} omitted due to missing currency or invalid amount).`
+                    : `No non-cancelled order transactions recorded in the selected window (${period}).`}
                 </div>
               ) : (
                 <div className="h-64 w-full">
@@ -956,12 +1249,13 @@ export default function DashboardPage() {
                         tick={{ fontSize: 11, fill: '#718096' }}
                         axisLine={false}
                         tickLine={false}
-                        tickFormatter={(val) =>
-                          val >= 1000 ? `$${(val / 1000).toFixed(val % 1000 === 0 ? 0 : 1)}k` : `$${val}`
-                        }
+                        tickFormatter={(val) => formatCompactCurrencyAxis(val, activeChartCurrency)}
                       />
                       <Tooltip
-                        formatter={(val) => [formatCurrency(val, 'USD'), 'Order Value']}
+                        formatter={(val) => [
+                          formatCurrency(val, activeChartCurrency),
+                          `Order Value (${activeChartCurrency})`,
+                        ]}
                         contentStyle={{
                           borderRadius: '12px',
                           borderColor: '#E5EDF2',
@@ -972,7 +1266,7 @@ export default function DashboardPage() {
                       <Area
                         type="monotone"
                         dataKey="exportValue"
-                        name="Order Value"
+                        name={`Order Value (${activeChartCurrency})`}
                         stroke="#08B6A5"
                         strokeWidth={2.5}
                         fillOpacity={1}
@@ -990,9 +1284,11 @@ export default function DashboardPage() {
               subtitle="Live status distribution & active consignments"
               className="xl:col-span-6"
               action={
-                <div className="inline-flex rounded-lg border border-surface-border bg-surface-canvas p-0.5 text-xs">
+                <div role="tablist" aria-label="Shipment view mode" className="inline-flex rounded-lg border border-surface-border bg-surface-canvas p-0.5 text-xs">
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={shipmentTab === 'overview'}
                     onClick={() => setShipmentTab('overview')}
                     className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
                       shipmentTab === 'overview'
@@ -1004,6 +1300,8 @@ export default function DashboardPage() {
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={shipmentTab === 'map'}
                     onClick={() => setShipmentTab('map')}
                     className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
                       shipmentTab === 'map'
@@ -1011,7 +1309,7 @@ export default function DashboardPage() {
                         : 'text-ink-secondary hover:text-ink-primary'
                     }`}
                   >
-                    <MapPin className="h-3 w-3" />
+                    <MapPin className="h-3 w-3" aria-hidden="true" />
                     Route Map
                   </button>
                 </div>
@@ -1023,6 +1321,16 @@ export default function DashboardPage() {
                   routes={tradeMapData.routes}
                   heightClass="h-64"
                 />
+              ) : data.shipments.status === 'error' ? (
+                <div className="flex h-64 flex-col items-center justify-center text-center text-xs text-rose-700">
+                  <AlertTriangle className="mb-2 h-7 w-7 text-rose-400" />
+                  Shipments data could not be loaded. Click Refresh to retry.
+                </div>
+              ) : data.shipments.status === 'forbidden' ? (
+                <div className="flex h-64 flex-col items-center justify-center text-center text-xs text-ink-secondary">
+                  <Ship className="mb-2 h-7 w-7 text-slate-300" />
+                  Shipment overview requires shipment read permissions.
+                </div>
               ) : data.shipments.items.length === 0 ? (
                 <div className="flex h-64 flex-col items-center justify-center text-center text-xs text-ink-secondary">
                   <Ship className="mb-2 h-7 w-7 text-slate-300" />
@@ -1082,9 +1390,10 @@ export default function DashboardPage() {
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <div className="relative flex-1">
-                        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-secondary" />
+                        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-secondary" aria-hidden="true" />
                         <input
                           type="search"
+                          aria-label="Filter consignments"
                           value={shipmentSearch}
                           onChange={(e) => setShipmentSearch(e.target.value)}
                           placeholder="Filter consignments..."
@@ -1110,7 +1419,7 @@ export default function DashboardPage() {
                               {s.buyerId?.buyerName || 'Importer'} · ETA {formatDate(s.expectedArrivalDate || s.createdAt)}
                             </p>
                           </div>
-                          <StatusBadge value={s.shipmentStatus || s.status || 'PLANNED'} />
+                          <StatusBadge value={s.shipmentStatus || s.status || 'DRAFT'} />
                         </Link>
                       ))}
                     </div>
@@ -1156,13 +1465,15 @@ export default function DashboardPage() {
               subtitle="Need help with your export operations?"
               className="border-[#8CE2D6]"
               action={
-                <Link
-                  href="/ai-assistant"
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#08B6A5] hover:text-[#078F85]"
-                >
-                  Open Copilot
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
+                canUseAssistant && (
+                  <Link
+                    href="/ai-assistant"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#08B6A5] hover:text-[#078F85]"
+                  >
+                    Open Copilot
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                )
               }
             >
               <div className="space-y-3">
@@ -1182,83 +1493,91 @@ export default function DashboardPage() {
                 )}
 
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-                  <Link
-                    href="/ai-assistant"
-                    className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#082B4C] px-2.5 py-2 text-[11px] font-semibold text-white hover:bg-[#102B50]"
-                  >
-                    <Bot className="h-3.5 w-3.5 text-[#5CE8D5]" />
-                    Ask Copilot
-                  </Link>
-                  <Link
-                    href="/documents"
-                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-surface-border bg-white px-2.5 py-2 text-[11px] font-semibold text-ink-primary hover:border-[#08B6A5]"
-                  >
-                    <FileCheck2 className="h-3.5 w-3.5 text-[#08B6A5]" />
-                    Review Docs
-                  </Link>
-                  <Link
-                    href="/intelligence?tab=hs"
-                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-surface-border bg-white px-2.5 py-2 text-[11px] font-semibold text-ink-primary hover:border-[#08B6A5]"
-                  >
-                    <Compass className="h-3.5 w-3.5 text-[#08B6A5]" />
-                    Explore HS
-                  </Link>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5">
-                  {SUGGESTED_PROMPTS.map((prompt) => (
-                    <button
-                      key={prompt}
-                      type="button"
-                      disabled={askingAssistant}
-                      onClick={() => handleAskCopilot(prompt)}
-                      className="rounded-full border border-surface-border bg-surface-canvas px-2.5 py-1 text-left text-[11px] font-medium text-ink-primary transition-colors hover:border-[#08B6A5] hover:bg-[#DDF7F2]/40"
+                  {canUseAssistant && (
+                    <Link
+                      href="/ai-assistant"
+                      className="inline-flex items-center justify-center gap-1 rounded-lg bg-[#082B4C] px-2.5 py-2 text-[11px] font-semibold text-white hover:bg-[#102B50]"
                     >
-                      {prompt}
-                    </button>
-                  ))}
+                      <Bot className="h-3.5 w-3.5 text-[#5CE8D5]" />
+                      Ask Copilot
+                    </Link>
+                  )}
+                  {can(PERMISSIONS.DOCUMENTS_VIEW) && (
+                    <Link
+                      href="/documents"
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-surface-border bg-white px-2.5 py-2 text-[11px] font-semibold text-ink-primary hover:border-[#08B6A5]"
+                    >
+                      <FileCheck2 className="h-3.5 w-3.5 text-[#08B6A5]" />
+                      Review Docs
+                    </Link>
+                  )}
+                  {can(PERMISSIONS.INTELLIGENCE_HS_VIEW) && (
+                    <Link
+                      href="/intelligence?tab=hs"
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-surface-border bg-white px-2.5 py-2 text-[11px] font-semibold text-ink-primary hover:border-[#08B6A5]"
+                    >
+                      <Compass className="h-3.5 w-3.5 text-[#08B6A5]" />
+                      Explore HS
+                    </Link>
+                  )}
                 </div>
 
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    handleAskCopilot();
-                  }}
-                  className="flex gap-2"
-                >
-                  <input
-                    type="text"
-                    value={assistantPrompt}
-                    onChange={(e) => setAssistantPrompt(e.target.value)}
-                    placeholder="Ask about orders, docs, HS codes..."
-                    className="flex-1 rounded-lg border border-surface-border px-3 py-2 text-xs"
-                  />
-                  <button
-                    type="submit"
-                    disabled={askingAssistant || !can(PERMISSIONS.INTELLIGENCE_ASSISTANT_USE)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#08B6A5] px-3 py-2 text-xs font-semibold text-white hover:bg-[#078F85] disabled:opacity-60"
-                  >
-                    {askingAssistant ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                    Ask
-                  </button>
-                </form>
-
-                {assistantError && <p className="text-xs text-rose-600">{assistantError}</p>}
-
-                {assistantReply && (
-                  <div className="max-h-36 overflow-y-auto rounded-lg border border-surface-border bg-surface-canvas p-3 text-xs text-ink-primary">
-                    <div className="mb-1 flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#082B4C]">
-                        <Bot className="h-3.5 w-3.5 text-[#08B6A5]" />
-                        Advisory Response
-                      </span>
-                      {assistantMeta?.provider && (
-                        <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
-                          {assistantMeta.provider}
-                        </span>
-                      )}
+                {canUseAssistant ? (
+                  <>
+                    <div className="flex flex-wrap gap-1.5">
+                      {SUGGESTED_PROMPTS.map((prompt) => (
+                        <button
+                          key={prompt}
+                          type="button"
+                          disabled={askingAssistant}
+                          onClick={() => handleAskCopilot(prompt)}
+                          className="rounded-full border border-surface-border bg-surface-canvas px-2.5 py-1 text-left text-[11px] font-medium text-ink-primary transition-colors hover:border-[#08B6A5] hover:bg-[#DDF7F2]/40 disabled:opacity-60"
+                        >
+                          {prompt}
+                        </button>
+                      ))}
                     </div>
-                    <p className="whitespace-pre-wrap text-ink-secondary">{assistantReply}</p>
+
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleAskCopilot();
+                      }}
+                      className="flex flex-col gap-2 sm:flex-row"
+                    >
+                      <input
+                        type="text"
+                        aria-label="Ask AI Export Copilot"
+                        value={assistantPrompt}
+                        onChange={(e) => setAssistantPrompt(e.target.value)}
+                        placeholder="Ask about orders, docs, HS codes..."
+                        className="min-w-0 flex-1 rounded-lg border border-surface-border px-3 py-2 text-xs"
+                      />
+                      <button
+                        type="submit"
+                        disabled={askingAssistant}
+                        className="inline-flex shrink-0 items-center justify-center gap-1 rounded-lg bg-[#08B6A5] px-3 py-2 text-xs font-semibold text-white hover:bg-[#078F85] disabled:opacity-60"
+                      >
+                        {askingAssistant ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                        Ask
+                      </button>
+                    </form>
+                  </>
+                ) : (
+                  <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                    AI Export Copilot queries require AI assistant access permissions.
+                  </p>
+                )}
+
+                {(assistantResponse || assistantError) && (
+                  <div className="max-h-60 overflow-y-auto rounded-lg border border-surface-border bg-surface-canvas p-3">
+                    <AiResponseRenderer
+                      response={assistantResponse}
+                      title="Advisory Response"
+                      compact
+                      error={assistantError}
+                      onRetry={lastAssistantPrompt ? () => handleAskCopilot(lastAssistantPrompt) : null}
+                    />
                   </div>
                 )}
               </div>

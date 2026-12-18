@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRightLeft, Plus } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { DataTable } from '@/components/ui/DataTable';
@@ -42,43 +42,65 @@ export default function EnquiriesPage() {
     notes: '',
   });
 
+  const canRef = useRef(can);
+  canRef.current = can;
+  const requestSeqRef = useRef(0);
+
+  const loadReferenceData = useCallback(async () => {
+    if (!activeCompanyId) {
+      setBuyers([]);
+      setProductsList([]);
+      return;
+    }
+    const [buyerRes, prodRes] = await Promise.allSettled([
+      canRef.current(PERMISSIONS.BUYERS_READ)
+        ? apiClient.get('/buyers', { params: { limit: 100 } })
+        : Promise.resolve(null),
+      canRef.current(PERMISSIONS.PRODUCTS_READ)
+        ? apiClient.get('/products', { params: { limit: 100 } })
+        : Promise.resolve(null),
+    ]);
+    setBuyers(buyerRes.status === 'fulfilled' ? buyerRes.value?.data?.buyers || [] : []);
+    setProductsList(prodRes.status === 'fulfilled' ? prodRes.value?.data?.products || [] : []);
+  }, [activeCompanyId]);
+
   const loadData = useCallback(async () => {
     if (!activeCompanyId) {
       setLoading(false);
       return;
     }
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
     setError('');
     try {
-      const [enqRes, buyerRes, prodRes] = await Promise.all([
-        apiClient.get('/enquiries', {
-          params: {
-            page,
-            limit: 15,
-            ...(search.trim() ? { search: search.trim() } : {}),
-            ...(statusFilter ? { status: statusFilter } : {}),
-          },
-        }),
-        can(PERMISSIONS.BUYERS_READ)
-          ? apiClient.get('/buyers', { params: { limit: 100 } })
-          : Promise.resolve(null),
-        can(PERMISSIONS.PRODUCTS_READ)
-          ? apiClient.get('/products', { params: { limit: 100 } })
-          : Promise.resolve(null),
-      ]);
+      const enqRes = await apiClient.get('/enquiries', {
+        params: {
+          page,
+          limit: 15,
+          ...(search.trim() ? { search: search.trim() } : {}),
+          ...(statusFilter ? { status: statusFilter } : {}),
+        },
+      });
+      if (reqId !== requestSeqRef.current) return;
       setRows(enqRes?.data?.enquiries || enqRes?.data?.items || []);
       setMeta({
         total: enqRes?.meta?.total ?? 0,
         totalPages: enqRes?.meta?.totalPages ?? 1,
       });
-      setBuyers(buyerRes?.data?.buyers || []);
-      setProductsList(prodRes?.data?.products || []);
     } catch (err) {
-      setError(err.message);
+      if (reqId === requestSeqRef.current) {
+        setError(err.message);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [activeCompanyId, page, search, statusFilter, can]);
+  }, [activeCompanyId, page, search, statusFilter]);
+
+  useEffect(() => {
+    loadReferenceData();
+  }, [loadReferenceData]);
 
   useEffect(() => {
     loadData();
@@ -192,6 +214,7 @@ export default function EnquiriesPage() {
       render: (row) =>
         can(PERMISSIONS.ENQUIRIES_WRITE) ? (
           <select
+            aria-label={`Update status for enquiry ${row.enquiryNumber || 'row'}`}
             value={row.status}
             onChange={(e) => handleStatusChange(row, e.target.value)}
             className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs"
@@ -268,12 +291,13 @@ export default function EnquiriesPage() {
         searchPlaceholder="Search enquiry number or destination..."
         filters={
           <select
+            aria-label="Filter enquiries by status"
             value={statusFilter}
             onChange={(e) => {
               setPage(1);
               setStatusFilter(e.target.value);
             }}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+            className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs sm:w-auto"
           >
             <option value="">All Statuses</option>
             <option value="NEW">NEW</option>
@@ -294,9 +318,11 @@ export default function EnquiriesPage() {
         <form onSubmit={handleCreate} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Buyer *</label>
+              <label htmlFor="enq-buyer" className="block text-xs font-semibold text-slate-700">Buyer *</label>
               <select
+                id="enq-buyer"
                 required
+                aria-required="true"
                 value={form.buyerId}
                 onChange={(e) => {
                   const b = buyers.find((item) => item._id === e.target.value);
@@ -317,18 +343,21 @@ export default function EnquiriesPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Destination Country *</label>
+              <label htmlFor="enq-destination" className="block text-xs font-semibold text-slate-700">Destination Country *</label>
               <input
+                id="enq-destination"
                 type="text"
                 required
+                aria-required="true"
                 value={form.destinationCountry}
                 onChange={(e) => setForm({ ...form, destinationCountry: e.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Catalog Product (optional)</label>
+              <label htmlFor="enq-catalog-product" className="block text-xs font-semibold text-slate-700">Catalog Product (optional)</label>
               <select
+                id="enq-catalog-product"
                 value={form.productId}
                 onChange={(e) => handleSelectProduct(e.target.value)}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -342,20 +371,24 @@ export default function EnquiriesPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Product Name *</label>
+              <label htmlFor="enq-product-name" className="block text-xs font-semibold text-slate-700">Product Name *</label>
               <input
+                id="enq-product-name"
                 type="text"
                 required
+                aria-required="true"
                 value={form.productName}
                 onChange={(e) => setForm({ ...form, productName: e.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Requested Quantity *</label>
+              <label htmlFor="enq-quantity" className="block text-xs font-semibold text-slate-700">Requested Quantity *</label>
               <input
+                id="enq-quantity"
                 type="number"
                 required
+                aria-required="true"
                 min="1"
                 value={form.requestedQuantity}
                 onChange={(e) => setForm({ ...form, requestedQuantity: e.target.value })}
@@ -363,25 +396,79 @@ export default function EnquiriesPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Unit & Incoterm</label>
+              <label htmlFor="enq-unit" className="block text-xs font-semibold text-slate-700">Unit &amp; Incoterm</label>
               <div className="mt-1 grid grid-cols-2 gap-2">
                 <input
+                  id="enq-unit"
                   type="text"
+                  aria-label="Unit of measurement"
                   value={form.unitOfMeasurement}
                   onChange={(e) => setForm({ ...form, unitOfMeasurement: e.target.value.toUpperCase() })}
                   className="rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
                 />
                 <input
                   type="text"
+                  aria-label="Requested incoterm"
                   value={form.requestedIncoterm}
                   onChange={(e) => setForm({ ...form, requestedIncoterm: e.target.value.toUpperCase() })}
                   className="rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
                 />
               </div>
             </div>
+            <div>
+              <label htmlFor="enq-currency" className="block text-xs font-semibold text-slate-700">Currency *</label>
+              <input
+                id="enq-currency"
+                type="text"
+                required
+                maxLength={3}
+                value={form.currency}
+                onChange={(e) => setForm({ ...form, currency: e.target.value.toUpperCase() })}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+              />
+            </div>
+            <div>
+              <label htmlFor="enq-priority" className="block text-xs font-semibold text-slate-700">Priority</label>
+              <select
+                id="enq-priority"
+                value={form.priority}
+                onChange={(e) => setForm({ ...form, priority: e.target.value })}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="LOW">LOW</option>
+                <option value="MEDIUM">MEDIUM</option>
+                <option value="HIGH">HIGH</option>
+                <option value="URGENT">URGENT</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="enq-target-price" className="block text-xs font-semibold text-slate-700">Target Price (optional)</label>
+              <input
+                id="enq-target-price"
+                type="number"
+                min="0"
+                step="0.01"
+                value={form.targetPrice}
+                onChange={(e) => setForm({ ...form, targetPrice: e.target.value })}
+                placeholder="Target unit price"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div>
+            <label htmlFor="enq-notes" className="block text-xs font-semibold text-slate-700">Notes (optional)</label>
+            <textarea
+              id="enq-notes"
+              rows={2}
+              value={form.notes}
+              onChange={(e) => setForm({ ...form, notes: e.target.value })}
+              placeholder="Packaging specs, target shipping window, or buyer instructions..."
+              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => setModalOpen(false)}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Edit3, Eye, Plus, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { DataTable } from '@/components/ui/DataTable';
@@ -47,9 +47,18 @@ export default function BuyersPage() {
     }
   }, []);
   const [countryFilter, setCountryFilter] = useState('');
+  const [debouncedCountryFilter, setDebouncedCountryFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [page, setPage] = useState(1);
   const [meta, setMeta] = useState({ total: 0, totalPages: 1 });
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedCountryFilter(countryFilter);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [countryFilter]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -66,6 +75,7 @@ export default function BuyersPage() {
       setLoading(false);
       return;
     }
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -74,21 +84,26 @@ export default function BuyersPage() {
           page,
           limit: 15,
           ...(search.trim() ? { search: search.trim() } : {}),
-          ...(countryFilter.trim() ? { country: countryFilter.trim() } : {}),
+          ...(debouncedCountryFilter.trim() ? { country: debouncedCountryFilter.trim() } : {}),
           ...(statusFilter ? { status: statusFilter } : {}),
         },
       });
+      if (reqId !== requestSeqRef.current) return;
       setRows(res?.data?.buyers || res?.data?.items || []);
       setMeta({
         total: res?.meta?.total ?? 0,
         totalPages: res?.meta?.totalPages ?? 1,
       });
     } catch (err) {
-      setError(err.message);
+      if (reqId === requestSeqRef.current) {
+        setError(err.message);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [activeCompanyId, page, search, countryFilter, statusFilter]);
+  }, [activeCompanyId, page, search, debouncedCountryFilter, statusFilter]);
 
   useEffect(() => {
     loadBuyers();
@@ -243,29 +258,32 @@ export default function BuyersPage() {
           <button
             type="button"
             onClick={() => openActivities(row)}
-            className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
             title="View related trade history"
+            aria-label={`View trade history for ${row.buyerName || 'buyer'}`}
           >
-            <Eye className="h-4 w-4" />
+            <Eye className="h-4 w-4" aria-hidden="true" />
           </button>
           {can(PERMISSIONS.BUYERS_WRITE) && (
             <button
               type="button"
               onClick={() => openEdit(row)}
-              className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-brand-600"
+              className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-brand-600"
               title="Edit buyer"
+              aria-label={`Edit ${row.buyerName || 'buyer'}`}
             >
-              <Edit3 className="h-4 w-4" />
+              <Edit3 className="h-4 w-4" aria-hidden="true" />
             </button>
           )}
           {can(PERMISSIONS.BUYERS_DELETE) && (
             <button
               type="button"
               onClick={() => handleDelete(row)}
-              className="rounded-md p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+              className="rounded-md p-1.5 text-slate-600 hover:bg-rose-50 hover:text-rose-600"
               title="Delete buyer"
+              aria-label={`Delete ${row.buyerName || 'buyer'}`}
             >
-              <Trash2 className="h-4 w-4" />
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -306,21 +324,23 @@ export default function BuyersPage() {
           <>
             <input
               type="text"
+              aria-label="Filter buyers by country"
               value={countryFilter}
               onChange={(e) => {
                 setPage(1);
                 setCountryFilter(e.target.value);
               }}
               placeholder="Country filter..."
-              className="w-36 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs sm:w-36"
             />
             <select
+              aria-label="Filter buyers by status"
               value={statusFilter}
               onChange={(e) => {
                 setPage(1);
                 setStatusFilter(e.target.value);
               }}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs sm:w-auto"
             >
               <option value="">All Statuses</option>
               <option value="ACTIVE">Active</option>
@@ -345,18 +365,21 @@ export default function BuyersPage() {
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Buyer Name *</label>
+              <label htmlFor="buyer-name" className="block text-xs font-semibold text-slate-700">Buyer Name *</label>
               <input
+                id="buyer-name"
                 type="text"
                 required
+                aria-required="true"
                 value={form.buyerName}
                 onChange={(e) => setForm({ ...form, buyerName: e.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Legal Company Name</label>
+              <label htmlFor="buyer-company-name" className="block text-xs font-semibold text-slate-700">Legal Company Name</label>
               <input
+                id="buyer-company-name"
                 type="text"
                 value={form.companyName}
                 onChange={(e) => setForm({ ...form, companyName: e.target.value })}
@@ -364,18 +387,21 @@ export default function BuyersPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Country *</label>
+              <label htmlFor="buyer-country" className="block text-xs font-semibold text-slate-700">Country *</label>
               <input
+                id="buyer-country"
                 type="text"
                 required
+                aria-required="true"
                 value={form.country}
                 onChange={(e) => setForm({ ...form, country: e.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">City</label>
+              <label htmlFor="buyer-city" className="block text-xs font-semibold text-slate-700">City</label>
               <input
+                id="buyer-city"
                 type="text"
                 value={form.city}
                 onChange={(e) => setForm({ ...form, city: e.target.value })}
@@ -383,8 +409,9 @@ export default function BuyersPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Email</label>
+              <label htmlFor="buyer-email" className="block text-xs font-semibold text-slate-700">Email</label>
               <input
+                id="buyer-email"
                 type="email"
                 value={form.email}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
@@ -392,8 +419,9 @@ export default function BuyersPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Phone</label>
+              <label htmlFor="buyer-phone" className="block text-xs font-semibold text-slate-700">Phone</label>
               <input
+                id="buyer-phone"
                 type="text"
                 value={form.phone}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
@@ -402,8 +430,9 @@ export default function BuyersPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Tax ID / EORI</label>
+              <label htmlFor="buyer-tax-id" className="block text-xs font-semibold text-slate-700">Tax ID / EORI</label>
               <input
+                id="buyer-tax-id"
                 type="text"
                 value={form.taxIdentificationNumber}
                 onChange={(e) => setForm({ ...form, taxIdentificationNumber: e.target.value })}
@@ -411,8 +440,9 @@ export default function BuyersPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Status</label>
+              <label htmlFor="buyer-status" className="block text-xs font-semibold text-slate-700">Status</label>
               <select
+                id="buyer-status"
                 value={form.status}
                 onChange={(e) => setForm({ ...form, status: e.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -421,11 +451,43 @@ export default function BuyersPage() {
                 <option value="INACTIVE">INACTIVE</option>
               </select>
             </div>
+            <div>
+              <label htmlFor="buyer-website" className="block text-xs font-semibold text-slate-700">Website</label>
+              <input
+                id="buyer-website"
+                type="url"
+                value={form.website}
+                onChange={(e) => setForm({ ...form, website: e.target.value })}
+                placeholder="https://buyer.example.com"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="buyer-contact-name" className="block text-xs font-semibold text-slate-700">Contact Person Name</label>
+              <input
+                id="buyer-contact-name"
+                type="text"
+                value={form.contactName}
+                onChange={(e) => setForm({ ...form, contactName: e.target.value })}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="buyer-contact-email" className="block text-xs font-semibold text-slate-700">Contact Person Email</label>
+              <input
+                id="buyer-contact-email"
+                type="email"
+                value={form.contactEmail}
+                onChange={(e) => setForm({ ...form, contactEmail: e.target.value })}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700">Address</label>
+            <label htmlFor="buyer-address" className="block text-xs font-semibold text-slate-700">Address</label>
             <textarea
+              id="buyer-address"
               rows={2}
               value={form.address}
               onChange={(e) => setForm({ ...form, address: e.target.value })}
@@ -434,8 +496,9 @@ export default function BuyersPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700">Notes</label>
+            <label htmlFor="buyer-notes" className="block text-xs font-semibold text-slate-700">Notes</label>
             <textarea
+              id="buyer-notes"
               rows={2}
               value={form.notes}
               onChange={(e) => setForm({ ...form, notes: e.target.value })}
@@ -443,7 +506,7 @@ export default function BuyersPage() {
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => setModalOpen(false)}

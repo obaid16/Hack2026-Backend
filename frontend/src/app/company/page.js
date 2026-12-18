@@ -14,11 +14,12 @@ import {
 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { Card, ErrorAlert, LoadingSpinner } from '@/components/ui/States';
-import { Modal } from '@/components/ui/Modal';
+import { ConfirmDialog, Modal } from '@/components/ui/Modal';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { COMPANY_ROLES, PERMISSIONS, ROLE_LABELS } from '@/constants/permissions';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
+import { handleTabListKeyDown } from '@/hooks/useQueryTab';
 import { apiClient } from '@/lib/apiClient';
 import { formatDate } from '@/lib/format';
 
@@ -38,6 +39,15 @@ const EMPTY_COMPANY_FORM = {
   defaultIncoterm: 'FOB',
   timezone: 'UTC',
   documentPrefix: 'EM',
+};
+
+const EMPTY_CREATE_COMPANY_FORM = {
+  companyName: '',
+  country: 'India',
+  line1: '',
+  city: '',
+  defaultCurrency: 'USD',
+  defaultIncoterm: 'FOB',
 };
 
 export default function CompanyManagementPage() {
@@ -65,10 +75,12 @@ export default function CompanyManagementPage() {
     }
   }, []);
   const [form, setForm] = useState(EMPTY_COMPANY_FORM);
+  const [profileErrors, setProfileErrors] = useState({});
   const [savingProfile, setSavingProfile] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [createForm, setCreateForm] = useState(EMPTY_COMPANY_FORM);
+  const [createForm, setCreateForm] = useState(EMPTY_CREATE_COMPANY_FORM);
+  const [createErrors, setCreateErrors] = useState({});
   const [creatingCompany, setCreatingCompany] = useState(false);
 
   const [members, setMembers] = useState([]);
@@ -76,10 +88,18 @@ export default function CompanyManagementPage() {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState(COMPANY_ROLES.EXPORTER_OPERATOR);
+  const [inviteError, setInviteError] = useState('');
   const [inviting, setInviting] = useState(false);
+  const [updatingMemberId, setUpdatingMemberId] = useState(null);
+  const [removeMemberTarget, setRemoveMemberTarget] = useState(null);
+  const [removingMember, setRemovingMember] = useState(false);
 
   const [sessions, setSessions] = useState([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
+  const [revokeSessionTarget, setRevokeSessionTarget] = useState(null);
+  const [revokingSession, setRevokingSession] = useState(false);
+  const [logoutAllOpen, setLogoutAllOpen] = useState(false);
+  const [loggingOutAll, setLoggingOutAll] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -138,12 +158,54 @@ export default function CompanyManagementPage() {
     loadSessions();
   }, [loadMembers, loadSessions]);
 
+  const validateCompanyFields = (values, includeExtendedSettings = false) => {
+    const nextErrors = {};
+    if (!values.companyName || values.companyName.trim().length < 2) {
+      nextErrors.companyName = 'Company name must be at least 2 characters.';
+    }
+    if (!values.country || values.country.trim().length < 2) {
+      nextErrors.country = 'Country must be at least 2 characters.';
+    }
+    if (!values.line1 || values.line1.trim().length < 2) {
+      nextErrors.line1 = 'Address line 1 must be at least 2 characters.';
+    }
+    if (!values.city || values.city.trim().length < 1) {
+      nextErrors.city = 'City is required.';
+    }
+    const currencyCode = (values.defaultCurrency || '').trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(currencyCode)) {
+      nextErrors.defaultCurrency = 'Default currency must be a 3-letter ISO code.';
+    }
+    const incotermCode = (values.defaultIncoterm || '').trim().toUpperCase();
+    if (incotermCode && (incotermCode.length < 2 || incotermCode.length > 10)) {
+      nextErrors.defaultIncoterm = 'Default incoterm must be 2 to 10 characters.';
+    }
+    if (includeExtendedSettings) {
+      const tz = (values.timezone || '').trim();
+      if (!tz || tz.length > 64) {
+        nextErrors.timezone = 'Timezone must be between 1 and 64 characters.';
+      }
+      const prefix = (values.documentPrefix || '').trim();
+      if (!prefix || prefix.length > 12) {
+        nextErrors.documentPrefix = 'Document prefix must be between 1 and 12 characters.';
+      }
+    }
+    return nextErrors;
+  };
+
   const handleSaveProfile = async (e) => {
     e.preventDefault();
-    if (!activeCompanyId) return;
+    if (!activeCompanyId || savingProfile || !can(PERMISSIONS.COMPANY_UPDATE)) return;
+    const validation = validateCompanyFields(form, true);
+    if (Object.keys(validation).length > 0) {
+      setProfileErrors(validation);
+      return;
+    }
+    setProfileErrors({});
     setError('');
     setSavingProfile(true);
     try {
+      const incotermCode = form.defaultIncoterm.trim().toUpperCase();
       const payload = {
         companyName: form.companyName.trim(),
         country: form.country.trim(),
@@ -164,10 +226,10 @@ export default function CompanyManagementPage() {
           ...(form.eoriNumber.trim() ? { eoriNumber: form.eoriNumber.trim() } : {}),
         },
         settings: {
-          defaultCurrency: (form.defaultCurrency || 'USD').trim().toUpperCase(),
-          defaultIncoterm: (form.defaultIncoterm || 'FOB').trim().toUpperCase(),
-          timezone: (form.timezone || 'UTC').trim(),
-          documentPrefix: (form.documentPrefix || 'EM').trim().toUpperCase(),
+          defaultCurrency: form.defaultCurrency.trim().toUpperCase(),
+          ...(incotermCode ? { defaultIncoterm: incotermCode } : {}),
+          timezone: form.timezone.trim(),
+          documentPrefix: form.documentPrefix.trim().toUpperCase(),
         },
       };
 
@@ -184,38 +246,35 @@ export default function CompanyManagementPage() {
 
   const handleCreateCompany = async (e) => {
     e.preventDefault();
+    if (creatingCompany) return;
+    const validation = validateCompanyFields(createForm, false);
+    if (Object.keys(validation).length > 0) {
+      setCreateErrors(validation);
+      return;
+    }
+    setCreateErrors({});
     setError('');
     setCreatingCompany(true);
     try {
+      const incotermCode = createForm.defaultIncoterm.trim().toUpperCase();
       const res = await apiClient.post('/companies', {
         companyName: createForm.companyName.trim(),
         country: createForm.country.trim(),
         companyAddress: {
           line1: createForm.line1.trim(),
-          ...(createForm.line2.trim() ? { line2: createForm.line2.trim() } : {}),
           city: createForm.city.trim(),
-          ...(createForm.state.trim() ? { state: createForm.state.trim() } : {}),
-          ...(createForm.postalCode.trim() ? { postalCode: createForm.postalCode.trim() } : {}),
           country: createForm.country.trim(),
         },
-        businessIdentifiers: {
-          ...(createForm.taxId.trim() ? { taxId: createForm.taxId.trim() } : {}),
-          ...(createForm.iecCode.trim() ? { iecCode: createForm.iecCode.trim() } : {}),
-          ...(createForm.registrationNumber.trim()
-            ? { registrationNumber: createForm.registrationNumber.trim() }
-            : {}),
-        },
         settings: {
-          defaultCurrency: (createForm.defaultCurrency || 'USD').toUpperCase(),
-          defaultIncoterm: (createForm.defaultIncoterm || 'FOB').toUpperCase(),
-          timezone: createForm.timezone || 'UTC',
-          documentPrefix: (createForm.documentPrefix || 'EM').toUpperCase(),
+          defaultCurrency: createForm.defaultCurrency.trim().toUpperCase(),
+          ...(incotermCode ? { defaultIncoterm: incotermCode } : {}),
         },
       });
       const created = res?.data?.company;
       toast.success(`Company "${created?.companyName}" created`);
       setCreateOpen(false);
-      setCreateForm(EMPTY_COMPANY_FORM);
+      setCreateForm(EMPTY_CREATE_COMPANY_FORM);
+      setCreateErrors({});
       if (created?._id) {
         await switchCompany(created._id);
       } else {
@@ -230,18 +289,26 @@ export default function CompanyManagementPage() {
 
   const handleInviteMember = async (e) => {
     e.preventDefault();
-    if (!activeCompanyId) return;
+    if (!activeCompanyId || inviting || !can(PERMISSIONS.MEMBERS_MANAGE)) return;
+    const trimmedEmail = inviteEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setInviteError('Please enter a valid user email address.');
+      return;
+    }
+    setInviteError('');
     setInviting(true);
     try {
       await apiClient.post(`/companies/${activeCompanyId}/members`, {
-        email: inviteEmail.trim(),
+        email: trimmedEmail,
         role: inviteRole,
       });
-      toast.success(`Added ${inviteEmail.trim()} to company`);
+      toast.success(`Added ${trimmedEmail} to company`);
       setInviteOpen(false);
       setInviteEmail('');
+      setInviteError('');
       await loadMembers();
     } catch (err) {
+      setInviteError(err.message);
       toast.error(err.message);
     } finally {
       setInviting(false);
@@ -249,34 +316,60 @@ export default function CompanyManagementPage() {
   };
 
   const handleRoleUpdate = async (memberId, role) => {
-    if (!activeCompanyId) return;
+    if (!activeCompanyId || updatingMemberId || !can(PERMISSIONS.MEMBERS_MANAGE)) return;
+    setUpdatingMemberId(memberId);
     try {
       await apiClient.patch(`/companies/${activeCompanyId}/members/${memberId}`, { role });
       toast.success('Member role updated');
       await loadMembers();
     } catch (err) {
       toast.error(err.message);
+    } finally {
+      setUpdatingMemberId(null);
     }
   };
 
-  const handleRemoveMember = async (memberId) => {
-    if (!activeCompanyId) return;
+  const confirmRemoveMember = async () => {
+    if (!activeCompanyId || !removeMemberTarget || removingMember || !can(PERMISSIONS.MEMBERS_MANAGE)) return;
+    setRemovingMember(true);
     try {
-      await apiClient.delete(`/companies/${activeCompanyId}/members/${memberId}`);
+      await apiClient.delete(`/companies/${activeCompanyId}/members/${removeMemberTarget._id}`);
       toast.success('Member removed from workspace');
+      setRemoveMemberTarget(null);
       await loadMembers();
     } catch (err) {
       toast.error(err.message);
+    } finally {
+      setRemovingMember(false);
     }
   };
 
-  const handleRevokeSession = async (sessionId) => {
+  const confirmRevokeSession = async () => {
+    if (!revokeSessionTarget || revokingSession) return;
+    const sessionId = revokeSessionTarget._id || revokeSessionTarget.id;
+    setRevokingSession(true);
     try {
       await apiClient.delete(`/auth/sessions/${sessionId}`);
       toast.success('Session revoked');
+      setRevokeSessionTarget(null);
       await loadSessions();
     } catch (err) {
       toast.error(err.message);
+    } finally {
+      setRevokingSession(false);
+    }
+  };
+
+  const confirmLogoutAll = async () => {
+    if (loggingOutAll) return;
+    setLoggingOutAll(true);
+    try {
+      await logoutAll();
+      setLogoutAllOpen(false);
+    } catch (err) {
+      toast.error(err.message || 'Unable to log out all devices');
+    } finally {
+      setLoggingOutAll(false);
     }
   };
 
@@ -287,7 +380,10 @@ export default function CompanyManagementPage() {
       actions={
         <button
           type="button"
-          onClick={() => setCreateOpen(true)}
+          onClick={() => {
+            setCreateErrors({});
+            setCreateOpen(true);
+          }}
           className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-brand-700"
         >
           <Plus className="h-4 w-4" />
@@ -299,7 +395,11 @@ export default function CompanyManagementPage() {
         <ErrorAlert message={error} />
 
         {/* Tab Bar */}
-        <div className="flex flex-wrap gap-2 border-b border-surface-border pb-3">
+        <div
+          role="tablist"
+          aria-label="Company governance sections"
+          className="flex flex-wrap gap-2 border-b border-surface-border pb-3"
+        >
           {[
             { id: 'profile', label: 'Company Profile & Settings', icon: Building2 },
             { id: 'members', label: 'Team & Roles', icon: Users },
@@ -307,23 +407,36 @@ export default function CompanyManagementPage() {
             { id: 'security', label: 'Sessions & Security', icon: KeyRound },
           ].map((item) => {
             const Icon = item.icon;
+            const companyTabs = ['profile', 'members', 'permissions', 'security'];
             return (
               <button
                 key={item.id}
+                id={`company-tab-${item.id}`}
                 type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                aria-controls={`company-tabpanel-${item.id}`}
+                tabIndex={tab === item.id ? 0 : -1}
                 onClick={() => setTab(item.id)}
+                onKeyDown={(e) => handleTabListKeyDown(e, companyTabs, tab, setTab, 'company-tab')}
                 className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
                   tab === item.id
                     ? 'bg-[#082B4C] text-white shadow-sm'
                     : 'border border-surface-border bg-white text-ink-secondary hover:bg-surface-canvas hover:text-ink-primary'
                 }`}
               >
-                <Icon className="h-4 w-4" />
+                <Icon className="h-4 w-4" aria-hidden="true" />
                 {item.label}
               </button>
             );
           })}
         </div>
+
+        <div
+          role="tabpanel"
+          id={`company-tabpanel-${tab}`}
+          aria-labelledby={`company-tab-${tab}`}
+        >
 
         {tab === 'profile' && (
           <Card
@@ -339,7 +452,10 @@ export default function CompanyManagementPage() {
                 <p className="text-sm text-slate-600">Create your company workspace to get started.</p>
                 <button
                   type="button"
-                  onClick={() => setCreateOpen(true)}
+                  onClick={() => {
+                    setCreateErrors({});
+                    setCreateOpen(true);
+                  }}
                   className="mt-4 inline-flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-700"
                 >
                   <Plus className="h-4 w-4" />
@@ -347,55 +463,103 @@ export default function CompanyManagementPage() {
                 </button>
               </div>
             ) : (
-              <form onSubmit={handleSaveProfile} className="space-y-6">
+              <form onSubmit={handleSaveProfile} noValidate className="space-y-6">
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700">Company Name *</label>
+                    <label htmlFor="profile-company-name" className="block text-xs font-semibold text-slate-700">Company Name *</label>
                     <input
+                      id="profile-company-name"
                       type="text"
-                      required
+                      aria-required="true"
+                      aria-invalid={profileErrors.companyName ? 'true' : undefined}
+                      aria-describedby={profileErrors.companyName ? 'profile-company-name-err' : undefined}
                       disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
                       value={form.companyName}
-                      onChange={(e) => setForm({ ...form, companyName: e.target.value })}
+                      onChange={(e) => {
+                        setForm({ ...form, companyName: e.target.value });
+                        setProfileErrors((prev) => ({ ...prev, companyName: undefined }));
+                      }}
                       className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
                     />
+                    {profileErrors.companyName && (
+                      <p id="profile-company-name-err" role="alert" className="mt-1 text-xs text-rose-600">{profileErrors.companyName}</p>
+                    )}
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700">Country *</label>
+                    <label htmlFor="profile-country" className="block text-xs font-semibold text-slate-700">Country *</label>
                     <input
+                      id="profile-country"
                       type="text"
-                      required
+                      aria-required="true"
+                      aria-invalid={profileErrors.country ? 'true' : undefined}
+                      aria-describedby={profileErrors.country ? 'profile-country-err' : undefined}
                       disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
                       value={form.country}
-                      onChange={(e) => setForm({ ...form, country: e.target.value })}
+                      onChange={(e) => {
+                        setForm({ ...form, country: e.target.value });
+                        setProfileErrors((prev) => ({ ...prev, country: undefined }));
+                      }}
                       className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
                     />
+                    {profileErrors.country && (
+                      <p id="profile-country-err" role="alert" className="mt-1 text-xs text-rose-600">{profileErrors.country}</p>
+                    )}
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700">Address Line 1 *</label>
+                    <label htmlFor="profile-line1" className="block text-xs font-semibold text-slate-700">Address Line 1 *</label>
                     <input
+                      id="profile-line1"
                       type="text"
-                      required
+                      aria-required="true"
+                      aria-invalid={profileErrors.line1 ? 'true' : undefined}
+                      aria-describedby={profileErrors.line1 ? 'profile-line1-err' : undefined}
                       disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
                       value={form.line1}
-                      onChange={(e) => setForm({ ...form, line1: e.target.value })}
+                      onChange={(e) => {
+                        setForm({ ...form, line1: e.target.value });
+                        setProfileErrors((prev) => ({ ...prev, line1: undefined }));
+                      }}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
+                    />
+                    {profileErrors.line1 && (
+                      <p id="profile-line1-err" role="alert" className="mt-1 text-xs text-rose-600">{profileErrors.line1}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label htmlFor="profile-line2" className="block text-xs font-semibold text-slate-700">Address Line 2</label>
+                    <input
+                      id="profile-line2"
+                      type="text"
+                      disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
+                      value={form.line2}
+                      onChange={(e) => setForm({ ...form, line2: e.target.value })}
                       className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700">City *</label>
+                    <label htmlFor="profile-city" className="block text-xs font-semibold text-slate-700">City *</label>
                     <input
+                      id="profile-city"
                       type="text"
-                      required
+                      aria-required="true"
+                      aria-invalid={profileErrors.city ? 'true' : undefined}
+                      aria-describedby={profileErrors.city ? 'profile-city-err' : undefined}
                       disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
                       value={form.city}
-                      onChange={(e) => setForm({ ...form, city: e.target.value })}
+                      onChange={(e) => {
+                        setForm({ ...form, city: e.target.value });
+                        setProfileErrors((prev) => ({ ...prev, city: undefined }));
+                      }}
                       className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
                     />
+                    {profileErrors.city && (
+                      <p id="profile-city-err" role="alert" className="mt-1 text-xs text-rose-600">{profileErrors.city}</p>
+                    )}
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700">State / Province</label>
+                    <label htmlFor="profile-state" className="block text-xs font-semibold text-slate-700">State / Province</label>
                     <input
+                      id="profile-state"
                       type="text"
                       disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
                       value={form.state}
@@ -404,8 +568,9 @@ export default function CompanyManagementPage() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700">Postal Code</label>
+                    <label htmlFor="profile-postal" className="block text-xs font-semibold text-slate-700">Postal Code</label>
                     <input
+                      id="profile-postal"
                       type="text"
                       disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
                       value={form.postalCode}
@@ -421,8 +586,9 @@ export default function CompanyManagementPage() {
                   </h3>
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700">Tax ID / GST</label>
+                      <label htmlFor="profile-tax-id" className="block text-xs font-semibold text-slate-700">Tax ID / GST</label>
                       <input
+                        id="profile-tax-id"
                         type="text"
                         disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
                         value={form.taxId}
@@ -431,8 +597,9 @@ export default function CompanyManagementPage() {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700">IEC Code</label>
+                      <label htmlFor="profile-iec" className="block text-xs font-semibold text-slate-700">IEC Code</label>
                       <input
+                        id="profile-iec"
                         type="text"
                         disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
                         value={form.iecCode}
@@ -441,25 +608,109 @@ export default function CompanyManagementPage() {
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700">Default Currency</label>
+                      <label htmlFor="profile-reg-no" className="block text-xs font-semibold text-slate-700">Registration Number</label>
                       <input
+                        id="profile-reg-no"
                         type="text"
-                        maxLength={3}
                         disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
-                        value={form.defaultCurrency}
-                        onChange={(e) => setForm({ ...form, defaultCurrency: e.target.value.toUpperCase() })}
-                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase disabled:bg-slate-100"
+                        value={form.registrationNumber}
+                        onChange={(e) => setForm({ ...form, registrationNumber: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700">Default Incoterm</label>
+                      <label htmlFor="profile-eori" className="block text-xs font-semibold text-slate-700">EORI Number</label>
                       <input
+                        id="profile-eori"
                         type="text"
                         disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
-                        value={form.defaultIncoterm}
-                        onChange={(e) => setForm({ ...form, defaultIncoterm: e.target.value.toUpperCase() })}
+                        value={form.eoriNumber}
+                        onChange={(e) => setForm({ ...form, eoriNumber: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="profile-currency" className="block text-xs font-semibold text-slate-700">Default Currency *</label>
+                      <input
+                        id="profile-currency"
+                        type="text"
+                        aria-required="true"
+                        aria-invalid={profileErrors.defaultCurrency ? 'true' : undefined}
+                        aria-describedby={profileErrors.defaultCurrency ? 'profile-currency-err' : undefined}
+                        maxLength={3}
+                        disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
+                        value={form.defaultCurrency}
+                        onChange={(e) => {
+                          setForm({ ...form, defaultCurrency: e.target.value.toUpperCase() });
+                          setProfileErrors((prev) => ({ ...prev, defaultCurrency: undefined }));
+                        }}
                         className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase disabled:bg-slate-100"
                       />
+                      {profileErrors.defaultCurrency && (
+                        <p id="profile-currency-err" role="alert" className="mt-1 text-xs text-rose-600">{profileErrors.defaultCurrency}</p>
+                      )}
+                    </div>
+                    <div>
+                      <label htmlFor="profile-incoterm" className="block text-xs font-semibold text-slate-700">Default Incoterm</label>
+                      <input
+                        id="profile-incoterm"
+                        type="text"
+                        aria-invalid={profileErrors.defaultIncoterm ? 'true' : undefined}
+                        aria-describedby={profileErrors.defaultIncoterm ? 'profile-incoterm-err' : undefined}
+                        maxLength={10}
+                        disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
+                        value={form.defaultIncoterm}
+                        onChange={(e) => {
+                          setForm({ ...form, defaultIncoterm: e.target.value.toUpperCase() });
+                          setProfileErrors((prev) => ({ ...prev, defaultIncoterm: undefined }));
+                        }}
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase disabled:bg-slate-100"
+                      />
+                      {profileErrors.defaultIncoterm && (
+                        <p id="profile-incoterm-err" role="alert" className="mt-1 text-xs text-rose-600">{profileErrors.defaultIncoterm}</p>
+                      )}
+                    </div>
+                    <div>
+                      <label htmlFor="profile-timezone" className="block text-xs font-semibold text-slate-700">Timezone *</label>
+                      <input
+                        id="profile-timezone"
+                        type="text"
+                        aria-required="true"
+                        aria-invalid={profileErrors.timezone ? 'true' : undefined}
+                        aria-describedby={profileErrors.timezone ? 'profile-timezone-err' : undefined}
+                        maxLength={64}
+                        disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
+                        value={form.timezone}
+                        onChange={(e) => {
+                          setForm({ ...form, timezone: e.target.value });
+                          setProfileErrors((prev) => ({ ...prev, timezone: undefined }));
+                        }}
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100"
+                      />
+                      {profileErrors.timezone && (
+                        <p id="profile-timezone-err" role="alert" className="mt-1 text-xs text-rose-600">{profileErrors.timezone}</p>
+                      )}
+                    </div>
+                    <div>
+                      <label htmlFor="profile-doc-prefix" className="block text-xs font-semibold text-slate-700">Document Prefix *</label>
+                      <input
+                        id="profile-doc-prefix"
+                        type="text"
+                        aria-required="true"
+                        aria-invalid={profileErrors.documentPrefix ? 'true' : undefined}
+                        aria-describedby={profileErrors.documentPrefix ? 'profile-doc-prefix-err' : undefined}
+                        maxLength={12}
+                        disabled={!can(PERMISSIONS.COMPANY_UPDATE)}
+                        value={form.documentPrefix}
+                        onChange={(e) => {
+                          setForm({ ...form, documentPrefix: e.target.value.toUpperCase() });
+                          setProfileErrors((prev) => ({ ...prev, documentPrefix: undefined }));
+                        }}
+                        className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase disabled:bg-slate-100"
+                      />
+                      {profileErrors.documentPrefix && (
+                        <p id="profile-doc-prefix-err" role="alert" className="mt-1 text-xs text-rose-600">{profileErrors.documentPrefix}</p>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -490,7 +741,10 @@ export default function CompanyManagementPage() {
               activeCompanyId && (
                 <button
                   type="button"
-                  onClick={() => setInviteOpen(true)}
+                  onClick={() => {
+                    setInviteError('');
+                    setInviteOpen(true);
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-brand-700"
                 >
                   <UserPlus className="h-3.5 w-3.5" />
@@ -503,6 +757,8 @@ export default function CompanyManagementPage() {
               <LoadingSpinner />
             ) : !activeCompanyId ? (
               <p className="text-xs text-slate-500">Select or create a company to manage members.</p>
+            ) : !can(PERMISSIONS.MEMBERS_READ) ? (
+              <p className="text-xs text-slate-500">You do not have permission to view company team members.</p>
             ) : members.length === 0 ? (
               <p className="text-xs text-slate-500">No members returned.</p>
             ) : (
@@ -529,15 +785,19 @@ export default function CompanyManagementPage() {
                           <td className="px-4 py-3">
                             {can(PERMISSIONS.MEMBERS_MANAGE) && m.role !== COMPANY_ROLES.COMPANY_OWNER ? (
                               <select
+                                aria-label={`Role for ${memberUser.name || memberUser.email || 'member'}`}
+                                disabled={updatingMemberId === m._id || removingMember}
                                 value={m.role}
                                 onChange={(e) => handleRoleUpdate(m._id, e.target.value)}
-                                className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs"
+                                className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs disabled:opacity-50"
                               >
-                                {Object.entries(COMPANY_ROLES).map(([key, val]) => (
-                                  <option key={key} value={val}>
-                                    {ROLE_LABELS[val] || val}
-                                  </option>
-                                ))}
+                                {Object.entries(COMPANY_ROLES)
+                                  .filter(([, val]) => val !== COMPANY_ROLES.COMPANY_OWNER)
+                                  .map(([key, val]) => (
+                                    <option key={key} value={val}>
+                                      {ROLE_LABELS[val] || val}
+                                    </option>
+                                  ))}
                               </select>
                             ) : (
                               <span>{ROLE_LABELS[m.role] || m.role}</span>
@@ -550,8 +810,9 @@ export default function CompanyManagementPage() {
                             {can(PERMISSIONS.MEMBERS_MANAGE) && m.role !== COMPANY_ROLES.COMPANY_OWNER && (
                               <button
                                 type="button"
-                                onClick={() => handleRemoveMember(m._id)}
-                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-rose-600 hover:bg-rose-50"
+                                disabled={removingMember || updatingMemberId === m._id}
+                                onClick={() => setRemoveMemberTarget(m)}
+                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                                 Remove
@@ -597,8 +858,9 @@ export default function CompanyManagementPage() {
             action={
               <button
                 type="button"
-                onClick={logoutAll}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                disabled={loggingOutAll}
+                onClick={() => setLogoutAllOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 Logout All Devices
@@ -626,8 +888,9 @@ export default function CompanyManagementPage() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => handleRevokeSession(s._id || s.id)}
-                      className="rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-rose-600 hover:bg-rose-50"
+                      disabled={revokingSession || loggingOutAll}
+                      onClick={() => setRevokeSessionTarget(s)}
+                      className="rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                     >
                       Revoke
                     </button>
@@ -637,90 +900,146 @@ export default function CompanyManagementPage() {
             )}
           </Card>
         )}
+        </div>
       </div>
 
       {/* Create Company Modal */}
       <Modal
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={() => {
+          if (!creatingCompany) setCreateOpen(false);
+        }}
         title="Create Company Workspace"
         subtitle="Creates a tenant-isolated exporter workspace with you as Company Owner"
       >
-        <form onSubmit={handleCreateCompany} className="space-y-4">
+        <form onSubmit={handleCreateCompany} noValidate className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Company Name *</label>
+              <label htmlFor="create-company-name" className="block text-xs font-semibold text-slate-700">Company Name *</label>
               <input
+                id="create-company-name"
                 type="text"
-                required
+                aria-required="true"
+                aria-invalid={createErrors.companyName ? 'true' : undefined}
+                aria-describedby={createErrors.companyName ? 'create-company-name-err' : undefined}
                 value={createForm.companyName}
-                onChange={(e) => setCreateForm({ ...createForm, companyName: e.target.value })}
+                onChange={(e) => {
+                  setCreateForm({ ...createForm, companyName: e.target.value });
+                  setCreateErrors((prev) => ({ ...prev, companyName: undefined }));
+                }}
                 placeholder="Apex Global Exports Pvt Ltd"
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
+              {createErrors.companyName && (
+                <p id="create-company-name-err" role="alert" className="mt-1 text-xs text-rose-600">{createErrors.companyName}</p>
+              )}
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Country *</label>
+              <label htmlFor="create-company-country" className="block text-xs font-semibold text-slate-700">Country *</label>
               <input
+                id="create-company-country"
                 type="text"
-                required
+                aria-required="true"
+                aria-invalid={createErrors.country ? 'true' : undefined}
+                aria-describedby={createErrors.country ? 'create-company-country-err' : undefined}
                 value={createForm.country}
-                onChange={(e) => setCreateForm({ ...createForm, country: e.target.value })}
+                onChange={(e) => {
+                  setCreateForm({ ...createForm, country: e.target.value });
+                  setCreateErrors((prev) => ({ ...prev, country: undefined }));
+                }}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
+              {createErrors.country && (
+                <p id="create-company-country-err" role="alert" className="mt-1 text-xs text-rose-600">{createErrors.country}</p>
+              )}
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Address Line 1 *</label>
+              <label htmlFor="create-company-line1" className="block text-xs font-semibold text-slate-700">Address Line 1 *</label>
               <input
+                id="create-company-line1"
                 type="text"
-                required
+                aria-required="true"
+                aria-invalid={createErrors.line1 ? 'true' : undefined}
+                aria-describedby={createErrors.line1 ? 'create-company-line1-err' : undefined}
                 value={createForm.line1}
-                onChange={(e) => setCreateForm({ ...createForm, line1: e.target.value })}
+                onChange={(e) => {
+                  setCreateForm({ ...createForm, line1: e.target.value });
+                  setCreateErrors((prev) => ({ ...prev, line1: undefined }));
+                }}
                 placeholder="Plot 42, Export Promotion Park"
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
+              {createErrors.line1 && (
+                <p id="create-company-line1-err" role="alert" className="mt-1 text-xs text-rose-600">{createErrors.line1}</p>
+              )}
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">City *</label>
+              <label htmlFor="create-company-city" className="block text-xs font-semibold text-slate-700">City *</label>
               <input
+                id="create-company-city"
                 type="text"
-                required
+                aria-required="true"
+                aria-invalid={createErrors.city ? 'true' : undefined}
+                aria-describedby={createErrors.city ? 'create-company-city-err' : undefined}
                 value={createForm.city}
-                onChange={(e) => setCreateForm({ ...createForm, city: e.target.value })}
+                onChange={(e) => {
+                  setCreateForm({ ...createForm, city: e.target.value });
+                  setCreateErrors((prev) => ({ ...prev, city: undefined }));
+                }}
                 placeholder="Mumbai"
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
+              {createErrors.city && (
+                <p id="create-company-city-err" role="alert" className="mt-1 text-xs text-rose-600">{createErrors.city}</p>
+              )}
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Default Currency</label>
+              <label htmlFor="create-company-currency" className="block text-xs font-semibold text-slate-700">Default Currency *</label>
               <input
+                id="create-company-currency"
                 type="text"
+                aria-required="true"
+                aria-invalid={createErrors.defaultCurrency ? 'true' : undefined}
+                aria-describedby={createErrors.defaultCurrency ? 'create-company-currency-err' : undefined}
                 maxLength={3}
                 value={createForm.defaultCurrency}
-                onChange={(e) =>
-                  setCreateForm({ ...createForm, defaultCurrency: e.target.value.toUpperCase() })
-                }
+                onChange={(e) => {
+                  setCreateForm({ ...createForm, defaultCurrency: e.target.value.toUpperCase() });
+                  setCreateErrors((prev) => ({ ...prev, defaultCurrency: undefined }));
+                }}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
               />
+              {createErrors.defaultCurrency && (
+                <p id="create-company-currency-err" role="alert" className="mt-1 text-xs text-rose-600">{createErrors.defaultCurrency}</p>
+              )}
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Default Incoterm</label>
+              <label htmlFor="create-company-incoterm" className="block text-xs font-semibold text-slate-700">Default Incoterm</label>
               <input
+                id="create-company-incoterm"
                 type="text"
+                aria-invalid={createErrors.defaultIncoterm ? 'true' : undefined}
+                aria-describedby={createErrors.defaultIncoterm ? 'create-company-incoterm-err' : undefined}
+                maxLength={10}
                 value={createForm.defaultIncoterm}
-                onChange={(e) =>
-                  setCreateForm({ ...createForm, defaultIncoterm: e.target.value.toUpperCase() })
-                }
+                onChange={(e) => {
+                  setCreateForm({ ...createForm, defaultIncoterm: e.target.value.toUpperCase() });
+                  setCreateErrors((prev) => ({ ...prev, defaultIncoterm: undefined }));
+                }}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
               />
+              {createErrors.defaultIncoterm && (
+                <p id="create-company-incoterm-err" role="alert" className="mt-1 text-xs text-rose-600">{createErrors.defaultIncoterm}</p>
+              )}
             </div>
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
+              disabled={creatingCompany}
               onClick={() => setCreateOpen(false)}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600"
+              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 disabled:opacity-50"
             >
               Cancel
             </button>
@@ -738,26 +1057,38 @@ export default function CompanyManagementPage() {
       {/* Invite Member Modal */}
       <Modal
         open={inviteOpen}
-        onClose={() => setInviteOpen(false)}
+        onClose={() => {
+          if (!inviting) setInviteOpen(false);
+        }}
         title="Add Existing User to Company"
         subtitle="The user must already have a registered ExportMate AI account"
         size="sm"
       >
-        <form onSubmit={handleInviteMember} className="space-y-4">
+        <form onSubmit={handleInviteMember} noValidate className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700">User Email *</label>
+            <label htmlFor="invite-member-email" className="block text-xs font-semibold text-slate-700">User Email *</label>
             <input
+              id="invite-member-email"
               type="email"
-              required
+              aria-required="true"
+              aria-invalid={inviteError ? 'true' : undefined}
+              aria-describedby={inviteError ? 'invite-member-email-err' : undefined}
               value={inviteEmail}
-              onChange={(e) => setInviteEmail(e.target.value)}
+              onChange={(e) => {
+                setInviteEmail(e.target.value);
+                if (inviteError) setInviteError('');
+              }}
               placeholder="colleague@company.com"
               className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
+            {inviteError && (
+              <p id="invite-member-email-err" role="alert" className="mt-1 text-xs text-rose-600">{inviteError}</p>
+            )}
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700">Assigned Role *</label>
+            <label htmlFor="invite-member-role" className="block text-xs font-semibold text-slate-700">Assigned Role *</label>
             <select
+              id="invite-member-role"
               value={inviteRole}
               onChange={(e) => setInviteRole(e.target.value)}
               className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -774,8 +1105,9 @@ export default function CompanyManagementPage() {
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
+              disabled={inviting}
               onClick={() => setInviteOpen(false)}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600"
+              className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 disabled:opacity-50"
             >
               Cancel
             </button>
@@ -789,6 +1121,45 @@ export default function CompanyManagementPage() {
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(removeMemberTarget)}
+        onClose={() => {
+          if (!removingMember) setRemoveMemberTarget(null);
+        }}
+        onConfirm={confirmRemoveMember}
+        title="Remove Team Member"
+        description={`Remove ${removeMemberTarget?.userId?.name || removeMemberTarget?.userId?.email || 'this member'} from ${activeCompany?.companyName || 'this company'}? They will immediately lose workspace access.`}
+        confirmLabel="Remove Member"
+        danger
+        loading={removingMember}
+      />
+
+      <ConfirmDialog
+        open={Boolean(revokeSessionTarget)}
+        onClose={() => {
+          if (!revokingSession) setRevokeSessionTarget(null);
+        }}
+        onConfirm={confirmRevokeSession}
+        title="Revoke Authentication Session"
+        description={`Revoke the active session for "${revokeSessionTarget?.userAgent || 'Browser / API Session'}" (IP: ${revokeSessionTarget?.ipAddress || 'unknown'})? That device will be signed out.`}
+        confirmLabel="Revoke Session"
+        danger
+        loading={revokingSession}
+      />
+
+      <ConfirmDialog
+        open={logoutAllOpen}
+        onClose={() => {
+          if (!loggingOutAll) setLogoutAllOpen(false);
+        }}
+        onConfirm={confirmLogoutAll}
+        title="Logout All Devices"
+        description="Sign out of every active device and revoke all refresh sessions for your account? You will need to log in again."
+        confirmLabel="Logout All Devices"
+        danger
+        loading={loggingOutAll}
+      />
     </AppShell>
   );
 }

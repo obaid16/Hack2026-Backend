@@ -13,6 +13,9 @@ import {
   verifyCsrfOrigin,
 } from '@/lib/serverAuth';
 
+// Allow up to 60s serverless execution so BFF 55s timeout catches slow AI/PDF responses cleanly
+export const maxDuration = 60;
+
 async function handleProxy(request, context) {
   const csrfError = verifyCsrfOrigin(request);
   if (csrfError) return csrfError;

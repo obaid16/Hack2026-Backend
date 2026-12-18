@@ -18,23 +18,32 @@ export function AuthProvider({ children }) {
     permissions: [],
   });
 
+  const applySessionPayload = useCallback((data = {}) => {
+    setApiCompanyHeader(data.activeCompanyId || null);
+    setState({
+      loading: false,
+      authenticated: Boolean(data.authenticated ?? data.user),
+      user: data.user || null,
+      memberships: data.memberships || [],
+      activeCompanyId: data.activeCompanyId || null,
+      activeCompany: data.activeCompany || null,
+      activeRole: data.activeRole || null,
+      permissions: data.permissions || [],
+    });
+  }, []);
+
   const refreshSession = useCallback(async () => {
     try {
       const payload = await authClient.get('/session');
       const data = payload?.data || {};
-      setApiCompanyHeader(data.activeCompanyId || null);
-      setState({
-        loading: false,
-        authenticated: Boolean(data.authenticated),
-        user: data.user || null,
-        memberships: data.memberships || [],
-        activeCompanyId: data.activeCompanyId || null,
-        activeCompany: data.activeCompany || null,
-        activeRole: data.activeRole || null,
-        permissions: data.permissions || [],
-      });
+      applySessionPayload(data);
       return data;
-    } catch {
+    } catch (err) {
+      // Preserve in-memory session when transient 5xx/timeout occurs; cookies remain intact server-side
+      if ((err?.status || 500) >= 500) {
+        setState((prev) => ({ ...prev, loading: false }));
+        return null;
+      }
       setApiCompanyHeader(null);
       setState({
         loading: false,
@@ -48,7 +57,7 @@ export function AuthProvider({ children }) {
       });
       return null;
     }
-  }, []);
+  }, [applySessionPayload]);
 
   useEffect(() => {
     refreshSession();
@@ -62,12 +71,27 @@ export function AuthProvider({ children }) {
         ...(typeof rememberMe === 'boolean' ? { rememberMe } : {}),
       });
       const data = payload?.data || {};
-      setApiCompanyHeader(data.activeCompanyId || null);
-      await refreshSession();
+      if (data.user) {
+        applySessionPayload({ ...data, authenticated: true });
+      } else {
+        setApiCompanyHeader(data.activeCompanyId || null);
+        await refreshSession();
+      }
       return data;
     },
-    [refreshSession]
+    [applySessionPayload, refreshSession]
   );
+
+  const demoLogin = useCallback(async () => {
+    const payload = await authClient.post('/demo-login');
+    const data = payload?.data || {};
+    if (data.user) {
+      applySessionPayload({ ...data, authenticated: true });
+    } else {
+      await refreshSession();
+    }
+    return data;
+  }, [applySessionPayload, refreshSession]);
 
   const register = useCallback(async (input) => {
     const payload = await authClient.post('/register', input);
@@ -134,6 +158,7 @@ export function AuthProvider({ children }) {
       ...state,
       refreshSession,
       login,
+      demoLogin,
       register,
       logout,
       logoutAll,
@@ -141,7 +166,7 @@ export function AuthProvider({ children }) {
       can,
       canAny,
     }),
-    [state, refreshSession, login, register, logout, logoutAll, switchCompany, can, canAny]
+    [state, refreshSession, login, demoLogin, register, logout, logoutAll, switchCompany, can, canAny]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

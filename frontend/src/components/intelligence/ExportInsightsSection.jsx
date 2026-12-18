@@ -1,15 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertOctagon,
   BarChart3,
-  Bot,
   CheckCircle2,
   Clock,
   FileWarning,
-  Info,
   Package,
   RefreshCw,
   TrendingUp,
@@ -23,6 +21,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { AiResponseRenderer } from '@/components/ai/AiResponseRenderer';
 import { Card, ErrorAlert, LoadingSpinner } from '@/components/ui/States';
 import { PERMISSIONS } from '@/constants/permissions';
 import { useAuth } from '@/context/AuthContext';
@@ -44,6 +43,9 @@ const SHIPMENT_STATUS_OPTIONS = [
 
 export function ExportInsightsSection({ products = [], countries = [] }) {
   const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const requestSeqRef = useRef(0);
   const { can } = useAuth();
 
   const [startDate, setStartDate] = useState('');
@@ -60,6 +62,7 @@ export function ExportInsightsSection({ products = [], countries = [] }) {
 
   const fetchInsights = useCallback(async () => {
     if (!canViewInsights) return;
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -71,14 +74,19 @@ export function ExportInsightsSection({ products = [], countries = [] }) {
         ...(productId ? { productId } : {}),
       };
       const res = await apiClient.post('/intelligence/insights', payload);
+      if (reqId !== requestSeqRef.current) return;
       setInsights(res?.data || null);
     } catch (err) {
-      setError(err.message || 'Failed to generate export insights');
-      toast.error(err.message || 'Failed to generate export insights');
+      if (reqId === requestSeqRef.current) {
+        setError(err.message || 'Failed to generate export insights');
+        toastRef.current.error(err.message || 'Failed to generate export insights');
+      }
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [canViewInsights, startDate, endDate, destinationCountry, shipmentStatus, productId, toast]);
+  }, [canViewInsights, startDate, endDate, destinationCountry, shipmentStatus, productId]);
 
   useEffect(() => {
     fetchInsights();
@@ -210,7 +218,11 @@ export function ExportInsightsSection({ products = [], countries = [] }) {
 
       <ErrorAlert message={error} onRetry={fetchInsights} />
 
-      {loading && !insights ? (
+      {!canViewInsights ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-600">
+          Your role does not have permission to view AI Export Insights.
+        </div>
+      ) : loading && !insights ? (
         <div className="flex justify-center py-12">
           <LoadingSpinner />
         </div>
@@ -229,46 +241,14 @@ export function ExportInsightsSection({ products = [], countries = [] }) {
           <>
             {/* AI Executive Summary + Data Limitations */}
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
-                <div className="flex items-center gap-2">
-                  <Bot className="h-5 w-5 text-[#08B6A5]" />
-                  <h3 className="text-sm font-bold text-[#082B4C]">
-                    AI Executive Interpretation
-                  </h3>
-                  <span className="rounded bg-[#DDF7F2] px-2 py-0.5 text-[11px] font-semibold text-[#082B4C]">
-                    Based strictly on real DB metrics
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-slate-700">
-                    Confidence: {Math.round((insights.confidence || 0) * 100)}%
-                  </span>
-                  <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-slate-700">
-                    {insights.provider}
-                    {insights.model ? ` (${insights.model})` : ''}
-                  </span>
-                  {insights.fallbackUsed && (
-                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-semibold text-amber-800">
-                      Deterministic Fallback
-                    </span>
-                  )}
-                </div>
-              </div>
-              <p className="mt-3 text-sm leading-relaxed text-slate-800">{insights.executiveSummary}</p>
-
-              {(insights.dataLimitations || []).length > 0 && (
-                <div className="mt-3 flex items-start gap-2 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
-                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-700" />
-                  <div>
-                    <p className="font-semibold">Data Scope & Limitations</p>
-                    <ul className="mt-0.5 list-disc space-y-0.5 pl-4">
-                      {insights.dataLimitations.map((lim, i) => (
-                        <li key={i}>{lim}</li>
-                      ))}
-                    </ul>
-                  </div>
-                </div>
-              )}
+              <AiResponseRenderer
+                response={insights}
+                title="AI Executive Interpretation"
+                subtitle="Based strictly on real DB metrics"
+                missingTitle="Data Scope & Limitations"
+                showRecommendations={false}
+                showCitations={false}
+              />
             </div>
 
             {/* Key KPI Cards */}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Compass, Edit3, Plus, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
@@ -21,7 +21,6 @@ const EMPTY_FORM = {
   intendedUse: '',
   unitOfMeasurement: 'PCS',
   countryOfOrigin: '',
-  selectedHsCode: '',
   description: '',
   status: 'ACTIVE',
 };
@@ -45,6 +44,7 @@ export default function ProductsPage() {
   }, []);
   const [page, setPage] = useState(1);
   const [meta, setMeta] = useState({ total: 0, totalPages: 1 });
+  const requestSeqRef = useRef(0);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -56,6 +56,7 @@ export default function ProductsPage() {
       setLoading(false);
       return;
     }
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -66,15 +67,20 @@ export default function ProductsPage() {
           ...(search.trim() ? { search: search.trim() } : {}),
         },
       });
+      if (reqId !== requestSeqRef.current) return;
       setRows(res?.data?.products || res?.data?.items || []);
       setMeta({
         total: res?.meta?.total ?? 0,
         totalPages: res?.meta?.totalPages ?? 1,
       });
     } catch (err) {
-      setError(err.message);
+      if (reqId === requestSeqRef.current) {
+        setError(err.message);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [activeCompanyId, page, search]);
 
@@ -99,7 +105,6 @@ export default function ProductsPage() {
       intendedUse: product.intendedUse || '',
       unitOfMeasurement: product.unitOfMeasurement || 'PCS',
       countryOfOrigin: product.countryOfOrigin || '',
-      selectedHsCode: product.selectedHsCode || '',
       description: product.description || '',
       status: product.status || 'ACTIVE',
     });
@@ -200,26 +205,31 @@ export default function ProductsPage() {
           <Link
             href={`/intelligence?tab=hs&productId=${row._id}`}
             title="Recommend HS Code"
-            className="rounded-md p-1.5 text-slate-500 hover:bg-indigo-50 hover:text-indigo-600"
+            aria-label={`Recommend HS Code for ${row.productName || 'product'}`}
+            className="rounded-md p-1.5 text-slate-600 hover:bg-indigo-50 hover:text-indigo-600"
           >
-            <Compass className="h-4 w-4" />
+            <Compass className="h-4 w-4" aria-hidden="true" />
           </Link>
           {can(PERMISSIONS.PRODUCTS_WRITE) && (
             <button
               type="button"
               onClick={() => openEdit(row)}
-              className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-brand-600"
+              aria-label={`Edit ${row.productName || 'product'}`}
+              title="Edit product"
+              className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-brand-600"
             >
-              <Edit3 className="h-4 w-4" />
+              <Edit3 className="h-4 w-4" aria-hidden="true" />
             </button>
           )}
           {can(PERMISSIONS.PRODUCTS_DELETE) && (
             <button
               type="button"
               onClick={() => handleDelete(row)}
-              className="rounded-md p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+              aria-label={`Delete ${row.productName || 'product'}`}
+              title="Delete product"
+              className="rounded-md p-1.5 text-slate-600 hover:bg-rose-50 hover:text-rose-600"
             >
-              <Trash2 className="h-4 w-4" />
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -273,18 +283,21 @@ export default function ProductsPage() {
         <form onSubmit={handleSave} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Product Name *</label>
+              <label htmlFor="product-name" className="block text-xs font-semibold text-slate-700">Product Name *</label>
               <input
+                id="product-name"
                 type="text"
                 required
+                aria-required="true"
                 value={form.productName}
                 onChange={(e) => setForm({ ...form, productName: e.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">SKU</label>
+              <label htmlFor="product-sku" className="block text-xs font-semibold text-slate-700">SKU</label>
               <input
+                id="product-sku"
                 type="text"
                 value={form.SKU}
                 onChange={(e) => setForm({ ...form, SKU: e.target.value.toUpperCase() })}
@@ -293,8 +306,9 @@ export default function ProductsPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Category</label>
+              <label htmlFor="product-category" className="block text-xs font-semibold text-slate-700">Category</label>
               <input
+                id="product-category"
                 type="text"
                 value={form.category}
                 onChange={(e) => setForm({ ...form, category: e.target.value })}
@@ -302,8 +316,9 @@ export default function ProductsPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Unit of Measurement</label>
+              <label htmlFor="product-uom" className="block text-xs font-semibold text-slate-700">Unit of Measurement</label>
               <input
+                id="product-uom"
                 type="text"
                 value={form.unitOfMeasurement}
                 onChange={(e) => setForm({ ...form, unitOfMeasurement: e.target.value.toUpperCase() })}
@@ -311,29 +326,55 @@ export default function ProductsPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Material / Composition</label>
+              <label htmlFor="product-material" className="block text-xs font-semibold text-slate-700">Material</label>
               <input
+                id="product-material"
                 type="text"
                 value={form.material}
                 onChange={(e) => setForm({ ...form, material: e.target.value })}
-                placeholder="100% Organic Cotton / 316L Stainless Steel"
+                placeholder="Organic Cotton / 316L Stainless Steel"
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Country of Origin</label>
+              <label htmlFor="product-composition" className="block text-xs font-semibold text-slate-700">Composition</label>
               <input
+                id="product-composition"
+                type="text"
+                value={form.composition}
+                onChange={(e) => setForm({ ...form, composition: e.target.value })}
+                placeholder="100% Cotton / Alloy mix"
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="product-origin" className="block text-xs font-semibold text-slate-700">Country of Origin</label>
+              <input
+                id="product-origin"
                 type="text"
                 value={form.countryOfOrigin}
                 onChange={(e) => setForm({ ...form, countryOfOrigin: e.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
+            <div>
+              <label htmlFor="product-status" className="block text-xs font-semibold text-slate-700">Status</label>
+              <select
+                id="product-status"
+                value={form.status}
+                onChange={(e) => setForm({ ...form, status: e.target.value })}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="ACTIVE">ACTIVE</option>
+                <option value="INACTIVE">INACTIVE</option>
+              </select>
+            </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700">Intended Use</label>
+            <label htmlFor="product-intended-use" className="block text-xs font-semibold text-slate-700">Intended Use</label>
             <input
+              id="product-intended-use"
               type="text"
               value={form.intendedUse}
               onChange={(e) => setForm({ ...form, intendedUse: e.target.value })}
@@ -342,8 +383,9 @@ export default function ProductsPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700">Description</label>
+            <label htmlFor="product-description" className="block text-xs font-semibold text-slate-700">Description</label>
             <textarea
+              id="product-description"
               rows={2}
               value={form.description}
               onChange={(e) => setForm({ ...form, description: e.target.value })}
@@ -351,7 +393,7 @@ export default function ProductsPage() {
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => setModalOpen(false)}

@@ -35,7 +35,16 @@
   textarea:focus {
     outline: none;
     border-color: #08b6a5;
-    box-shadow: 0 0 0 3px rgba(8, 182, 165, 0.14);
+    box-shadow: 0 0 0 3px rgba(8, 182, 165, 0.22);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  [role="button"]:focus-visible,
+  [role="tab"]:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid #08b6a5;
+    outline-offset: 2px;
   }
 }
 

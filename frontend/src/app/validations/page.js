@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -58,61 +58,77 @@ export default function ValidationsPage() {
   const [loadingFindings, setLoadingFindings] = useState(false);
   const [aiAssist, setAiAssist] = useState({ open: false, id: '', label: '' });
 
+  const requestSeqRef = useRef(0);
+
+  const loadReferenceData = useCallback(async () => {
+    if (!activeCompanyId) {
+      setEntities({ ORDER: [], SHIPMENT: [], QUOTATION: [] });
+      return;
+    }
+    const [profRes, ordRes, shipRes, quotRes] = await Promise.allSettled([
+      apiClient.get('/validations/profiles'),
+      apiClient.get('/orders', { params: { limit: 50 } }),
+      apiClient.get('/shipments', { params: { limit: 50 } }),
+      apiClient.get('/quotations', { params: { limit: 50 } }),
+    ]);
+
+    if (profRes.status === 'fulfilled' && Array.isArray(profRes.value?.data?.profiles)) {
+      const pList = profRes.value.data.profiles.map((p) => p.id || p.profile || p);
+      if (pList.length > 0) setProfiles(pList);
+    }
+
+    setEntities({
+      ORDER:
+        ordRes.status === 'fulfilled'
+          ? (ordRes.value?.data?.orders || []).map((x) => ({ id: x._id, label: x.orderNumber || x._id }))
+          : [],
+      SHIPMENT:
+        shipRes.status === 'fulfilled'
+          ? (shipRes.value?.data?.shipments || []).map((x) => ({
+              id: x._id,
+              label: x.shipmentNumber || x._id,
+            }))
+          : [],
+      QUOTATION:
+        quotRes.status === 'fulfilled'
+          ? (quotRes.value?.data?.quotations || []).map((x) => ({
+              id: x._id,
+              label: x.quotationNumber || x._id,
+            }))
+          : [],
+    });
+  }, [activeCompanyId]);
+
   const loadData = useCallback(async () => {
     if (!activeCompanyId) {
       setLoading(false);
       return;
     }
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
     setError('');
     try {
-      const [runsRes, profRes, ordRes, shipRes, quotRes] = await Promise.allSettled([
-        apiClient.get('/validations/runs', { params: { page, limit: 15 } }),
-        apiClient.get('/validations/profiles'),
-        apiClient.get('/orders', { params: { limit: 50 } }),
-        apiClient.get('/shipments', { params: { limit: 50 } }),
-        apiClient.get('/quotations', { params: { limit: 50 } }),
-      ]);
-
-      if (runsRes.status === 'fulfilled') {
-        const res = runsRes.value;
-        setRows(res?.data?.validationRuns || res?.data?.runs || res?.data?.items || []);
-        setMeta({
-          total: res?.meta?.total ?? 0,
-          totalPages: res?.meta?.totalPages ?? 1,
-        });
-      }
-      if (profRes.status === 'fulfilled' && Array.isArray(profRes.value?.data?.profiles)) {
-        const pList = profRes.value.data.profiles.map((p) => p.id || p.profile || p);
-        if (pList.length > 0) setProfiles(pList);
-      }
-
-      setEntities({
-        ORDER:
-          ordRes.status === 'fulfilled'
-            ? (ordRes.value?.data?.orders || []).map((x) => ({ id: x._id, label: x.orderNumber || x._id }))
-            : [],
-        SHIPMENT:
-          shipRes.status === 'fulfilled'
-            ? (shipRes.value?.data?.shipments || []).map((x) => ({
-                id: x._id,
-                label: x.shipmentNumber || x._id,
-              }))
-            : [],
-        QUOTATION:
-          quotRes.status === 'fulfilled'
-            ? (quotRes.value?.data?.quotations || []).map((x) => ({
-                id: x._id,
-                label: x.quotationNumber || x._id,
-              }))
-            : [],
+      const res = await apiClient.get('/validations/runs', { params: { page, limit: 15 } });
+      if (reqId !== requestSeqRef.current) return;
+      setRows(res?.data?.validationRuns || res?.data?.runs || res?.data?.items || []);
+      setMeta({
+        total: res?.meta?.total ?? 0,
+        totalPages: res?.meta?.totalPages ?? 1,
       });
     } catch (err) {
-      setError(err.message);
+      if (reqId === requestSeqRef.current) {
+        setError(err.message);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [activeCompanyId, page]);
+
+  useEffect(() => {
+    loadReferenceData();
+  }, [loadReferenceData]);
 
   useEffect(() => {
     loadData();
@@ -276,9 +292,10 @@ export default function ValidationsPage() {
               type="button"
               onClick={() => handleRevalidate(row)}
               title="Re-validate against latest source data"
-              className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-brand-600"
+              aria-label={`Re-validate ${row.validationNumber || row.runNumber || 'run'}`}
+              className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-brand-700"
             >
-              <RefreshCw className="h-4 w-4" />
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
             </button>
           )}
           {can(PERMISSIONS.VALIDATION_REPORTS_DOWNLOAD) && (
@@ -286,9 +303,10 @@ export default function ValidationsPage() {
               type="button"
               onClick={() => handleDownloadReport(row, 'pdf')}
               title="Download PDF Validation Report"
-              className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              aria-label={`Download PDF report for ${row.validationNumber || row.runNumber || 'run'}`}
+              className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
             >
-              <Download className="h-4 w-4" />
+              <Download className="h-4 w-4" aria-hidden="true" />
             </button>
           )}
         </div>

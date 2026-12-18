@@ -18,7 +18,6 @@ import {
   FileCheck2,
   FileSpreadsheet,
   FileText,
-  Globe,
   Home,
   LayoutDashboard,
   Loader2,
@@ -42,7 +41,7 @@ import { PERMISSIONS, ROLE_LABELS } from '@/constants/permissions';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { apiClient } from '@/lib/apiClient';
-import { DEMO_ACCOUNT, populateSampleWorkspace } from '@/lib/demoWorkspace';
+import { populateSampleWorkspace } from '@/lib/demoWorkspace';
 import { formatDate } from '@/lib/format';
 
 const NAV_GROUPS = [
@@ -77,13 +76,38 @@ const NAV_GROUPS = [
         perm: PERMISSIONS.DOCUMENT_GENERATION_VIEW,
       },
       { href: '/validations', label: 'Validation Center', icon: CheckSquare, perm: PERMISSIONS.VALIDATIONS_VIEW },
-      { href: '/intelligence', label: 'Export Intelligence', icon: Compass },
+      {
+        href: '/intelligence',
+        label: 'Export Intelligence',
+        icon: Compass,
+        anyPerm: [
+          PERMISSIONS.INTELLIGENCE_HS_VIEW,
+          PERMISSIONS.INTELLIGENCE_COMPLIANCE_VIEW,
+          PERMISSIONS.INTELLIGENCE_COST_VIEW,
+          PERMISSIONS.INTELLIGENCE_MARKET_VIEW,
+          PERMISSIONS.INTELLIGENCE_RISK_VIEW,
+          PERMISSIONS.INTELLIGENCE_ASSISTANT_USE,
+        ],
+      },
     ],
   },
   {
     section: 'System',
     items: [
-      { href: '/automation', label: 'Automation & Integrations', icon: Workflow },
+      {
+        href: '/automation',
+        label: 'Automation & Integrations',
+        icon: Workflow,
+        anyPerm: [
+          PERMISSIONS.NOTIFICATIONS_VIEW,
+          PERMISSIONS.AUTOMATION_VIEW,
+          PERMISSIONS.SHIPMENT_TRACKING_VIEW,
+          PERMISSIONS.COMMUNICATION_VIEW,
+          PERMISSIONS.EMAIL_CONNECTION_VIEW,
+          PERMISSIONS.WEBHOOK_VIEW,
+          PERMISSIONS.INTEGRATIONS_VIEW,
+        ],
+      },
       { href: '/audit-logs', label: 'Audit Logs', icon: ShieldCheck, perm: PERMISSIONS.AUDIT_READ },
     ],
   },
@@ -111,7 +135,6 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
     activeCompany,
     activeRole,
     can,
-    login,
     refreshSession,
     switchCompany,
     logout,
@@ -125,14 +148,16 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
   const [notifMenuOpen, setNotifMenuOpen] = useState(false);
   const [switchingCompany, setSwitchingCompany] = useState(false);
   const [seedingSample, setSeedingSample] = useState(false);
-  const [switchingToDemo, setSwitchingToDemo] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
-  const [language, setLanguage] = useState('EN');
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
   const profileRef = useRef(null);
   const notifRef = useRef(null);
+  const mobileDrawerRef = useRef(null);
+  const mobileTriggerRef = useRef(null);
+  const mobilePrevFocusRef = useRef(null);
   const canRef = useRef(can);
   canRef.current = can;
 
@@ -151,9 +176,102 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
         setNotifMenuOpen(false);
       }
     };
+    const onPopoverKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setProfileMenuOpen(false);
+        setNotifMenuOpen(false);
+      }
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    window.addEventListener('keydown', onPopoverKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      window.removeEventListener('keydown', onPopoverKeyDown);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!mobileOpen) return undefined;
+
+    mobilePrevFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const triggerNode = mobileTriggerRef.current;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const getDrawerFocusables = () => {
+      const container = mobileDrawerRef.current;
+      if (!container) return [];
+      const selector = [
+        'a[href]',
+        'button:not([disabled])',
+        'input:not([disabled]):not([type="hidden"])',
+        'select:not([disabled])',
+        'textarea:not([disabled])',
+        '[tabindex]:not([tabindex="-1"])',
+      ].join(', ');
+      return Array.from(container.querySelectorAll(selector)).filter((el) => {
+        if (el.getAttribute('aria-hidden') === 'true') return false;
+        if (el.closest('[hidden]') || el.closest('[aria-hidden="true"]')) return false;
+        if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+          const style = window.getComputedStyle(el);
+          if (style.display === 'none' || style.visibility === 'hidden') return false;
+        }
+        return true;
+      });
+    };
+
+    const focusTimer = window.setTimeout(() => {
+      const focusables = getDrawerFocusables();
+      if (focusables.length > 0) {
+        focusables[0].focus();
+      } else {
+        mobileDrawerRef.current?.focus();
+      }
+    }, 0);
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setMobileOpen(false);
+        return;
+      }
+      if (e.key === 'Tab') {
+        const container = mobileDrawerRef.current;
+        if (!container) return;
+        const focusables = getDrawerFocusables();
+        if (focusables.length === 0) {
+          e.preventDefault();
+          container.focus();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !container.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !container.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.clearTimeout(focusTimer);
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown, true);
+      const returnTarget = triggerNode || mobilePrevFocusRef.current;
+      if (returnTarget && typeof returnTarget.focus === 'function' && returnTarget.isConnected) {
+        returnTarget.focus();
+      }
+    };
+  }, [mobileOpen]);
 
   useEffect(() => {
     let active = true;
@@ -190,7 +308,13 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
     () =>
       NAV_GROUPS.map((grp) => ({
         ...grp,
-        items: grp.items.filter((item) => !item.perm || !activeCompanyId || can(item.perm)),
+        items: grp.items.filter((item) => {
+          if (!activeCompanyId) return true;
+          if (Array.isArray(item.anyPerm)) {
+            return item.anyPerm.some((p) => can(p));
+          }
+          return !item.perm || can(item.perm);
+        }),
       })).filter((grp) => grp.items.length > 0),
     [activeCompanyId, can]
   );
@@ -222,6 +346,7 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
     setSwitchingCompany(true);
     try {
       await switchCompany(nextId);
+      setMobileOpen(false);
       toast.success('Switched workspace company');
       router.refresh();
     } catch (err) {
@@ -236,6 +361,7 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
     const q = globalSearch.trim();
     if (!q) return;
     setSearchFocused(false);
+    setMobileSearchOpen(false);
     router.push(`/shipments?search=${encodeURIComponent(q)}`);
   };
 
@@ -262,27 +388,6 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
       toast.error(err.message || 'Could not populate sample data');
     } finally {
       setSeedingSample(false);
-    }
-  };
-
-  const handleSwitchToDemoAccount = async () => {
-    if (!login) return;
-    setProfileMenuOpen(false);
-    setSwitchingToDemo(true);
-    try {
-      await logout();
-      await login({
-        email: DEMO_ACCOUNT.email,
-        password: DEMO_ACCOUNT.password,
-        rememberMe: true,
-      });
-      toast.success(`Switched to ${DEMO_ACCOUNT.companyName} live demo`);
-      router.push('/dashboard');
-      router.refresh();
-    } catch (err) {
-      toast.error(err.message || 'Unable to open pre-seeded demo account');
-    } finally {
-      setSwitchingToDemo(false);
     }
   };
 
@@ -318,6 +423,7 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
         <div className="flex h-16 items-center justify-between border-b border-white/10 bg-[#061D35] px-4">
           <Link href="/dashboard" className="min-w-0">
             <ExportMateLogo variant="dark" collapsed={collapsed} />
+            {collapsed && <span className="sr-only">ExportMate AI Dashboard</span>}
           </Link>
           {!isMobileDrawer && (
             <button
@@ -331,6 +437,51 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
             </button>
           )}
         </div>
+
+        {/* Mobile Drawer Workspace / Company Selector */}
+        {isMobileDrawer && (
+          <div className="border-b border-white/10 bg-[#061D35]/60 px-3 py-2.5">
+            {activeMemberships.length > 0 ? (
+              <div className="space-y-1">
+                <label
+                  htmlFor="mobile-workspace-company-select"
+                  className="block text-[10px] font-bold uppercase tracking-wider text-slate-400"
+                >
+                  Active Workspace
+                </label>
+                <div className="flex items-center gap-2 rounded-lg border border-white/15 bg-[#102B50] px-2.5 py-1.5">
+                  <Building2 className="h-3.5 w-3.5 shrink-0 text-[#08B6A5]" />
+                  <select
+                    id="mobile-workspace-company-select"
+                    aria-label="Mobile company workspace"
+                    value={activeCompanyId || ''}
+                    disabled={switchingCompany}
+                    onChange={handleCompanyChange}
+                    className="min-w-0 flex-1 truncate bg-transparent text-xs font-semibold text-white focus:outline-none"
+                  >
+                    {activeMemberships.map((m) => {
+                      const id = String(m.companyId._id || m.companyId);
+                      const name = m.companyId.companyName || `Company ${id.slice(-6)}`;
+                      return (
+                        <option key={id} value={id} className="bg-[#082B4C] text-white">
+                          {name}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              </div>
+            ) : (
+              <Link
+                href="/company"
+                onClick={() => setMobileOpen(false)}
+                className="flex items-center justify-center rounded-lg border border-[#08B6A5] bg-[#08B6A5]/15 px-3 py-2 text-xs font-semibold text-[#5CE8D5] hover:bg-[#08B6A5]/25"
+              >
+                + Create Company Workspace
+              </Link>
+            )}
+          </div>
+        )}
 
         {/* Grouped Navigation Links */}
         <nav className="flex-1 space-y-4 overflow-y-auto px-2.5 py-4" aria-label="Primary Sidebar Navigation">
@@ -420,8 +571,16 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
 
   return (
     <div className="flex min-h-screen bg-surface-canvas text-ink-primary">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[60] focus:rounded-lg focus:bg-[#082B4C] focus:px-4 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
       {/* Desktop / Tablet Fixed Left Sidebar */}
       <aside
+        aria-hidden={mobileOpen ? 'true' : undefined}
         className={`hidden shrink-0 transition-all duration-200 lg:sticky lg:top-0 lg:block lg:h-screen ${
           sidebarCollapsed ? 'lg:w-[76px]' : 'lg:w-64'
         }`}
@@ -432,8 +591,15 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
       {/* Mobile Navigation Drawer */}
       <AnimatePresence>
         {mobileOpen && (
-          <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div
+            id="mobile-navigation-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Mobile navigation drawer"
+            className="fixed inset-0 z-50 flex lg:hidden"
+          >
             <motion.div
+              aria-hidden="true"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -441,11 +607,13 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
               onClick={() => setMobileOpen(false)}
             />
             <motion.aside
+              ref={mobileDrawerRef}
+              tabIndex={-1}
               initial={prefersReduced ? false : { x: '-100%' }}
               animate={{ x: 0 }}
               exit={prefersReduced ? undefined : { x: '-100%' }}
               transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-              className="relative z-10 h-full w-64 max-w-[82vw] shadow-2xl"
+              className="relative z-10 h-full w-64 max-w-[82vw] shadow-2xl focus:outline-none"
             >
               <button
                 type="button"
@@ -453,7 +621,7 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
                 className="absolute right-3 top-4 z-20 rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white"
                 aria-label="Close navigation menu"
               >
-                <X className="h-5 w-5" />
+                <X className="h-5 w-5" aria-hidden="true" />
               </button>
               {renderSidebar(true)}
             </motion.aside>
@@ -462,26 +630,33 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
       </AnimatePresence>
 
       {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div
+        aria-hidden={mobileOpen ? 'true' : undefined}
+        className="flex min-w-0 flex-1 flex-col"
+      >
         {/* Top Utility Navigation Bar */}
         <header className="sticky top-0 z-30 border-b border-surface-border bg-white/95 backdrop-blur">
-          <div className="flex h-16 items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+          <div className="flex h-16 items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6 lg:px-8">
             {/* Left: Mobile Drawer Button + Global Search */}
-            <div className="flex min-w-0 flex-1 items-center gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
               <button
+                ref={mobileTriggerRef}
                 type="button"
-                onClick={() => setMobileOpen(true)}
-                className="rounded-lg border border-surface-border bg-white p-2 text-ink-primary hover:bg-surface-canvas lg:hidden"
+                onClick={() => setMobileOpen((v) => !v)}
+                className="shrink-0 rounded-lg border border-surface-border bg-white p-2 text-ink-primary hover:bg-surface-canvas lg:hidden"
                 aria-label="Open menu"
+                aria-expanded={mobileOpen}
+                aria-controls="mobile-navigation-drawer"
               >
-                <Menu className="h-5 w-5" />
+                <Menu className="h-5 w-5" aria-hidden="true" />
               </button>
 
               <div className="relative hidden w-full max-w-md sm:block">
                 <form onSubmit={handleGlobalSearchSubmit}>
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-secondary" />
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-secondary" aria-hidden="true" />
                   <input
                     type="search"
+                    aria-label="Global search"
                     value={globalSearch}
                     onFocus={() => setSearchFocused(true)}
                     onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
@@ -518,8 +693,17 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
               </span>
             </div>
 
-            {/* Right: Workspace Selector + Language + Notifications Popover + Profile */}
-            <div className="flex items-center gap-2 sm:gap-3">
+            {/* Right: Mobile Search Toggle + Workspace Selector + Notifications Popover + Profile */}
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
+              <button
+                type="button"
+                onClick={() => setMobileSearchOpen((v) => !v)}
+                aria-label="Toggle mobile search"
+                aria-expanded={mobileSearchOpen}
+                className="rounded-lg border border-surface-border bg-white p-2 text-ink-secondary hover:bg-surface-canvas hover:text-ink-primary sm:hidden"
+              >
+                <Search className="h-4 w-4" />
+              </button>
               {/* Company Workspace Switcher */}
               {activeMemberships.length > 0 ? (
                 <div className="hidden items-center gap-1.5 rounded-lg border border-surface-border bg-surface-canvas px-2.5 py-1.5 md:flex">
@@ -552,22 +736,6 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
                 </Link>
               )}
 
-              {/* Language Selector */}
-              <div className="hidden items-center gap-1 rounded-lg border border-surface-border bg-white px-2 py-1.5 sm:flex">
-                <Globe className="h-3.5 w-3.5 text-ink-secondary" />
-                <select
-                  aria-label="Interface language"
-                  value={language}
-                  onChange={(e) => setLanguage(e.target.value)}
-                  className="bg-transparent text-xs font-semibold text-ink-primary focus:outline-none"
-                >
-                  <option value="EN">EN</option>
-                  <option value="DE">DE</option>
-                  <option value="ES">ES</option>
-                  <option value="FR">FR</option>
-                </select>
-              </div>
-
               {/* Interactive Notification Popover */}
               <div ref={notifRef} className="relative">
                 <button
@@ -576,8 +744,10 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
                   className="relative rounded-lg border border-surface-border bg-white p-2 text-ink-secondary transition-colors hover:bg-surface-canvas hover:text-ink-primary"
                   title="Notifications"
                   aria-label="Notifications"
+                  aria-expanded={notifMenuOpen}
+                  aria-controls="notifications-popover"
                 >
-                  <Bell className="h-4 w-4" />
+                  <Bell className="h-4 w-4" aria-hidden="true" />
                   {unreadCount > 0 && (
                     <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">
                       {unreadCount > 99 ? '99+' : unreadCount}
@@ -588,6 +758,7 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
                 <AnimatePresence>
                   {notifMenuOpen && (
                     <motion.div
+                      id="notifications-popover"
                       initial={prefersReduced ? false : { opacity: 0, y: 6, scale: 0.98 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={prefersReduced ? undefined : { opacity: 0, y: 4, scale: 0.98 }}
@@ -631,9 +802,10 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
                                   type="button"
                                   onClick={() => handleMarkNotificationRead(n._id)}
                                   title="Mark read"
-                                  className="shrink-0 rounded p-1 text-[#08B6A5] hover:bg-[#DDF7F2]"
+                                  aria-label="Mark notification as read"
+                                  className="shrink-0 rounded p-1 text-[#056962] hover:bg-[#DDF7F2]"
                                 >
-                                  <CheckCheck className="h-3.5 w-3.5" />
+                                  <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
                                 </button>
                               )}
                             </div>
@@ -649,6 +821,9 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
               <div ref={profileRef} className="relative">
                 <button
                   type="button"
+                  aria-label="Account menu"
+                  aria-expanded={profileMenuOpen}
+                  aria-controls="profile-menu-popover"
                   onClick={() => setProfileMenuOpen((v) => !v)}
                   className="flex items-center gap-2 rounded-lg border border-surface-border bg-white px-2.5 py-1.5 text-xs font-semibold text-ink-primary transition-colors hover:bg-surface-canvas"
                 >
@@ -658,12 +833,13 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
                   <span className="hidden max-w-[115px] truncate lg:inline">
                     {user?.name || 'Account'}
                   </span>
-                  <ChevronDown className="h-3.5 w-3.5 text-ink-secondary" />
+                  <ChevronDown className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
                 </button>
 
                 <AnimatePresence>
                   {profileMenuOpen && (
                     <motion.div
+                      id="profile-menu-popover"
                       initial={prefersReduced ? false : { opacity: 0, y: 6, scale: 0.98 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={prefersReduced ? undefined : { opacity: 0, y: 4, scale: 0.98 }}
@@ -703,17 +879,6 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
                         <Settings className="h-3.5 w-3.5 text-ink-secondary" />
                         Company Settings
                       </Link>
-                      {user?.email !== DEMO_ACCOUNT.email && login && (
-                        <button
-                          type="button"
-                          disabled={switchingToDemo}
-                          onClick={handleSwitchToDemoAccount}
-                          className="flex w-full items-center gap-2 px-4 py-2 text-left text-xs font-semibold text-[#082B4C] hover:bg-[#DDF7F2]/40"
-                        >
-                          <Sparkles className="h-3.5 w-3.5 text-[#08B6A5]" />
-                          Open Pre-Seeded Demo Account
-                        </button>
-                      )}
                       <div className="my-1 border-t border-surface-border" />
                       <button
                         type="button"
@@ -737,6 +902,51 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
               </div>
             </div>
           </div>
+
+          {/* Expandable Mobile Search Bar */}
+          {mobileSearchOpen && (
+            <div className="border-t border-surface-border bg-white px-3 py-2.5 sm:hidden">
+              <form onSubmit={handleGlobalSearchSubmit} className="flex items-center gap-2">
+                <div className="relative min-w-0 flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-secondary" />
+                  <input
+                    type="search"
+                    aria-label="Mobile global search"
+                    value={globalSearch}
+                    onChange={(e) => setGlobalSearch(e.target.value)}
+                    placeholder="Search buyers, shipments, docs..."
+                    className="w-full rounded-lg border border-surface-border bg-surface-canvas py-2 pl-9 pr-3 text-xs text-ink-primary placeholder:text-ink-secondary focus:border-[#08B6A5] focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="shrink-0 rounded-lg bg-[#08B6A5] px-3 py-2 text-xs font-semibold text-white hover:bg-[#078F85]"
+                >
+                  Go
+                </button>
+              </form>
+              {globalSearch.trim().length > 0 && (
+                <div className="mt-2 divide-y divide-surface-border rounded-lg border border-surface-border bg-surface-canvas">
+                  {QUICK_SEARCH_ROUTES.map((item) => (
+                    <button
+                      key={`mob-${item.path}`}
+                      type="button"
+                      onClick={() => {
+                        router.push(`${item.path}?search=${encodeURIComponent(globalSearch.trim())}`);
+                        setMobileSearchOpen(false);
+                      }}
+                      className="flex w-full items-center justify-between px-3 py-2 text-left text-xs text-ink-primary hover:bg-[#DDF7F2]/40"
+                    >
+                      <span className="truncate">
+                        {item.label} <strong className="text-[#078F85]">&ldquo;{globalSearch.trim()}&rdquo;</strong>
+                      </span>
+                      <span className="ml-2 shrink-0 text-[10px] text-ink-secondary">{item.path}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Page Header Bar with Breadcrumbs */}
           {(title || subtitle || actions) && (
@@ -769,29 +979,18 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
         {!activeCompanyId && pathname !== '/company' && pathname !== '/dashboard' && (
           <div className="mx-4 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#8CE2D6] bg-[#DDF7F2]/40 px-4 py-3 text-xs text-[#082B4C] sm:mx-6 lg:mx-8">
             <span>
-              Your account does not have an active company workspace yet. Initialize sample data or open the pre-seeded demo workspace to explore ExportMate AI immediately.
+              Your account does not have an active company workspace yet. Set up your company manually or initialize starter sample data to explore ExportMate AI.
             </span>
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={seedingSample || switchingToDemo}
+                disabled={seedingSample}
                 onClick={handleSeedOwnWorkspace}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#08B6A5] px-3 py-1.5 font-semibold text-white hover:bg-[#078F85] disabled:opacity-60"
               >
                 {seedingSample && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 Initialize Sample Workspace
               </button>
-              {login && (
-                <button
-                  type="button"
-                  disabled={seedingSample || switchingToDemo}
-                  onClick={handleSwitchToDemoAccount}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#082B4C] px-3 py-1.5 font-semibold text-white hover:bg-[#102B50] disabled:opacity-60"
-                >
-                  {switchingToDemo && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  Open Pre-Seeded Demo
-                </button>
-              )}
               <Link
                 href="/company"
                 className="rounded-lg border border-surface-border bg-white px-3 py-1.5 font-semibold text-ink-primary hover:bg-surface-canvas"
@@ -802,7 +1001,7 @@ export function AppShell({ title, subtitle, actions = null, breadcrumbs = null, 
           </div>
         )}
 
-        <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
+        <main id="main-content" className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
           {children}
         </main>
       </div>

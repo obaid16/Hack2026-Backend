@@ -1,13 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { DataTable } from '@/components/ui/DataTable';
 import { StatusBadge } from '@/components/ui/StatusBadge';
+import { AUDIT_ACTIONS, isValidAuditAction } from '@/constants/statuses';
 import { useAuth } from '@/context/AuthContext';
 import { apiClient } from '@/lib/apiClient';
 import { formatDate } from '@/lib/format';
+
+const ALL_AUDIT_ACTIONS = Object.values(AUDIT_ACTIONS);
 
 export default function AuditLogsPage() {
   const { activeCompanyId } = useAuth();
@@ -15,8 +18,15 @@ export default function AuditLogsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [actionFilter, setActionFilter] = useState('');
+  const [actionSearch, setActionSearch] = useState('');
   const [page, setPage] = useState(1);
   const [meta, setMeta] = useState({ total: 0, totalPages: 1 });
+
+  const filteredActionOptions = useMemo(() => {
+    const q = actionSearch.trim().toUpperCase();
+    if (!q) return ALL_AUDIT_ACTIONS;
+    return ALL_AUDIT_ACTIONS.filter((act) => act.includes(q));
+  }, [actionSearch]);
 
   const loadLogs = useCallback(async () => {
     if (!activeCompanyId) {
@@ -30,7 +40,7 @@ export default function AuditLogsPage() {
         params: {
           page,
           limit: 20,
-          ...(actionFilter.trim() ? { action: actionFilter.trim() } : {}),
+          ...(isValidAuditAction(actionFilter) ? { action: actionFilter } : {}),
         },
       });
       setRows(res?.data?.logs || res?.data?.auditLogs || res?.data?.items || []);
@@ -100,18 +110,32 @@ export default function AuditLogsPage() {
         error={error}
         onRetry={loadLogs}
         filters={
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-emerald-600" />
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <ShieldCheck className="hidden h-4 w-4 shrink-0 text-emerald-600 sm:block" />
             <input
-              type="text"
+              type="search"
+              aria-label="Filter action options"
+              value={actionSearch}
+              onChange={(e) => setActionSearch(e.target.value)}
+              placeholder="Narrow action list..."
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs sm:w-44"
+            />
+            <select
+              aria-label="Filter audit logs by exact action"
               value={actionFilter}
               onChange={(e) => {
                 setPage(1);
                 setActionFilter(e.target.value);
               }}
-              placeholder="Filter by action code..."
-              className="w-56 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs"
-            />
+              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs sm:w-60"
+            >
+              <option value="">All Actions ({ALL_AUDIT_ACTIONS.length})</option>
+              {filteredActionOptions.map((act) => (
+                <option key={act} value={act}>
+                  {act}
+                </option>
+              ))}
+            </select>
           </div>
         }
         emptyTitle="No audit events found"

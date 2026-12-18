@@ -450,15 +450,6 @@ export default function LandingView() {
               >
                 Explore Features
               </a>
-              {!authenticated && (
-                <Link
-                  href="/login"
-                  className="inline-flex items-center gap-1.5 px-2 py-2 text-xs font-semibold text-[#078F85] hover:underline"
-                >
-                  Try seeded workspace demo
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Link>
-              )}
             </div>
 
             <div className="grid grid-cols-1 gap-2.5 pt-2 text-xs text-[#172B43] sm:grid-cols-3">

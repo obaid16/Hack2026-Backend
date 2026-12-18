@@ -3,17 +3,15 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
-  Bot,
   CheckCircle2,
   Compass,
-  ExternalLink,
   HelpCircle,
   History,
-  Info,
   PackageCheck,
   Search,
   Sparkles,
 } from 'lucide-react';
+import { AiResponseRenderer } from '@/components/ai/AiResponseRenderer';
 import { Card } from '@/components/ui/States';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { PERMISSIONS } from '@/constants/permissions';
@@ -27,12 +25,6 @@ const VERIFICATION_STYLES = {
   PRELIMINARY_SUGGESTION: 'bg-amber-50 text-amber-800 border-amber-200',
   INSUFFICIENT_PRODUCT_INFORMATION: 'bg-orange-50 text-orange-800 border-orange-200',
   NO_VERIFIED_SOURCE_AVAILABLE: 'bg-slate-100 text-slate-700 border-slate-300',
-};
-
-const UNCERTAINTY_STYLES = {
-  LOW: 'bg-emerald-100 text-emerald-800',
-  MEDIUM: 'bg-amber-100 text-amber-800',
-  HIGH: 'bg-rose-100 text-rose-800',
 };
 
 const DEFAULT_COUNTRY_OPTIONS = ['Germany', 'United States', 'United Kingdom', 'Sweden', 'United Arab Emirates'];
@@ -118,6 +110,10 @@ export function HsCodeAssistantSection({
 
   const handleSuggest = async (e) => {
     e.preventDefault();
+    if (!can(PERMISSIONS.INTELLIGENCE_HS_RECOMMEND)) {
+      toast.error('You do not have permission to generate HS code suggestions');
+      return;
+    }
     if (inputMode === 'PRODUCT' && !selectedProductId) {
       toast.error('Select a saved product or switch to Ad-Hoc input');
       return;
@@ -162,6 +158,10 @@ export function HsCodeAssistantSection({
   };
 
   const handleApproveAndSave = async (hsCode, recommendationId, targetProduct) => {
+    if (!can(PERMISSIONS.INTELLIGENCE_HS_REVIEW)) {
+      toast.error('You do not have permission to review or save HS codes');
+      return;
+    }
     const recId = recommendationId || activeResult?.recommendationId || activeResult?._id;
     const prodId = targetProduct || activeResult?.productId || saveTargetProductId;
     if (!recId) return;
@@ -195,6 +195,7 @@ export function HsCodeAssistantSection({
 
   const handleSearchHsRef = async (e) => {
     e.preventDefault();
+    if (!can(PERMISSIONS.INTELLIGENCE_HS_VIEW)) return;
     if (!hsRefQuery.trim()) return;
     setSearchingRefs(true);
     try {
@@ -588,55 +589,23 @@ export function HsCodeAssistantSection({
       {activeResult && (
         <div className="space-y-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           {/* Header summary bar */}
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <Compass className="h-5 w-5 text-[#08B6A5]" />
-                <h3 className="text-base font-bold text-[#082B4C]">
-                  HS Classification Report — {activeResult.productSummary?.productName || 'Product'}
-                </h3>
-                {activeResult.recommendationNumber && (
-                  <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-700">
-                    {activeResult.recommendationNumber}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-600">
-                {activeResult.classificationReasoning?.summary || activeResult.codeDescription}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+          <AiResponseRenderer
+            response={activeResult}
+            title={`HS Classification Report — ${activeResult.productSummary?.productName || 'Product'}`}
+            subtitle={activeResult.recommendationNumber || ''}
+            showMissingWarnings={false}
+            showRecommendations={false}
+            showCitations={false}
+            headerBadges={
               <span
-                className={`rounded-full border px-2.5 py-1 font-semibold ${
+                className={`rounded-full border px-2.5 py-0.5 text-[10px] font-semibold ${
                   VERIFICATION_STYLES[activeResult.verificationStatus] || VERIFICATION_STYLES.PRELIMINARY_SUGGESTION
                 }`}
               >
                 {activeResult.verificationStatus}
               </span>
-              <span
-                className={`rounded-full px-2.5 py-1 font-semibold ${
-                  UNCERTAINTY_STYLES[activeResult.uncertainty?.level || 'MEDIUM']
-                }`}
-              >
-                Confidence: {Math.round((activeResult.confidence || 0) * 100)}% ({activeResult.uncertainty?.level || 'MEDIUM'} Uncertainty)
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium text-slate-700">
-                <Bot className="h-3.5 w-3.5 text-[#08B6A5]" />
-                {activeResult.provider}
-                {activeResult.model ? ` (${activeResult.model})` : ''}
-              </span>
-            </div>
-          </div>
-
-          {activeResult.fallbackUsed && (
-            <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-              <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-              <span>
-                Fallback mode active ({activeResult.fallbackReason || 'deterministic reference matching'}). Results come strictly from verified WCO/tariff reference records without fabricated HS codes.
-              </span>
-            </div>
-          )}
+            }
+          />
 
           {/* Save to Existing Product (if Ad-hoc) or Product link indicator */}
           {can(PERMISSIONS.INTELLIGENCE_HS_REVIEW) && activeResult.status !== 'REVIEWED' && candidates.length > 0 && (
@@ -843,32 +812,17 @@ export function HsCodeAssistantSection({
               )}
 
               <div className="mt-3 border-t border-slate-200 pt-2">
-                <p className="font-semibold text-slate-800">Verified Official References:</p>
-                {(activeResult.officialSources || []).length === 0 ? (
-                  <p className="mt-1 text-slate-500">
-                    No verified official tariff portal or catalog entry matched this query. Verify directly with customs authorities.
-                  </p>
-                ) : (
-                  <ul className="mt-1 space-y-1">
-                    {activeResult.officialSources.map((src, i) => (
-                      <li key={i} className="flex items-center gap-1.5">
-                        {src.url ? (
-                          <a
-                            href={src.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 font-medium text-[#078F85] hover:underline"
-                          >
-                            {src.title}
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        ) : (
-                          <span>{src.title}</span>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <AiResponseRenderer
+                  response={activeResult}
+                  content={false}
+                  showHeader={false}
+                  showFallbackNotice={false}
+                  showVerifiedFacts={false}
+                  showMissingWarnings={false}
+                  showRecommendations={false}
+                  citationsTitle="Verified Official References"
+                  emptyMessage="No verified official tariff portal or catalog entry matched this query. Verify directly with customs authorities."
+                />
               </div>
             </div>
           </div>

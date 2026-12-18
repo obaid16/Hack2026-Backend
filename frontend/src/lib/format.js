@@ -1,27 +1,52 @@
-export function formatCurrency(amount, currency = 'USD') {
-  if (amount === null || amount === undefined || amount === '') return '—';
-  const num = Number(amount);
-  if (Number.isNaN(num)) return `${amount} ${currency || ''}`.trim();
-  try {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: currency || 'USD',
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(num);
-  } catch {
-    return `${currency || 'USD'} ${num.toFixed(2)}`;
-  }
+const CURRENCY_LOCALES = {
+  INR: 'en-IN',
+  GBP: 'en-GB',
+  EUR: 'en-IE',
+  USD: 'en-US',
+};
+
+export function normalizeCurrencyCode(currency) {
+  if (typeof currency !== 'string') return null;
+  const code = currency.trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(code)) return null;
+  return code;
 }
 
 export function formatNumber(value, decimals = 2) {
-  if (value === null || value === undefined || value === '') return '—';
+  if (value === null || value === undefined || typeof value === 'boolean') return '—';
+  if (typeof value === 'string' && value.trim() === '') return '—';
   const num = Number(value);
-  if (Number.isNaN(num)) return String(value);
+  if (!Number.isFinite(num)) return '—';
   return new Intl.NumberFormat('en-US', {
     minimumFractionDigits: 0,
     maximumFractionDigits: decimals,
   }).format(num);
+}
+
+export function formatCurrency(amount, currency) {
+  if (amount === null || amount === undefined || typeof amount === 'boolean') return '—';
+  if (typeof amount === 'string' && amount.trim() === '') return '—';
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return '—';
+
+  const code = normalizeCurrencyCode(currency);
+  if (!code) {
+    const rawCur = typeof currency === 'string' ? currency.trim() : '';
+    const formatted = formatNumber(num, 2);
+    return rawCur ? `${formatted} (${rawCur})` : `${formatted} (Unassigned Currency)`;
+  }
+
+  const locale = CURRENCY_LOCALES[code] || 'en-US';
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(num);
+  } catch {
+    return `${code} ${num.toFixed(2)}`;
+  }
 }
 
 export function formatDate(value, withTime = false) {
@@ -71,6 +96,23 @@ export function toProxyUrl(backendRelativeOrAbsoluteUrl) {
     return `/api/proxy${backendRelativeOrAbsoluteUrl}`;
   }
   return `/api/proxy/${backendRelativeOrAbsoluteUrl}`;
+}
+
+export function safeExternalUrl(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith('//') || /[\u0000-\u001F\u007F]/.test(trimmed)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 export function extractErrorMessage(err, fallback = 'Something went wrong') {

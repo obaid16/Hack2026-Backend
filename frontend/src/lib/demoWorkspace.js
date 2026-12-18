@@ -2,16 +2,9 @@
 
 import { apiClient } from '@/lib/apiClient';
 
-export const DEMO_ACCOUNT = Object.freeze({
-  name: 'Tamanna Ansari',
-  email: 'tamanna@greenfuturetech.com',
-  password: 'ExportMate#2026',
-  companyName: 'Green Future Tech Exports',
-});
-
 /**
  * Populates realistic starter export data into the currently authenticated user's
- * workspace via standard BFF endpoints so every record remains strictly tenant-isolated.
+ * own workspace via standard BFF endpoints so every record remains strictly tenant-isolated.
  */
 export async function populateSampleWorkspace({ activeCompanyId, switchCompany, refreshSession }) {
   let companyId = activeCompanyId;

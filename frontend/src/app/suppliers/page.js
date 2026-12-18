@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Edit3, Plus, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/layout/AppShell';
 import { DataTable } from '@/components/ui/DataTable';
@@ -34,6 +34,7 @@ export default function SuppliersPage() {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [meta, setMeta] = useState({ total: 0, totalPages: 1 });
+  const requestSeqRef = useRef(0);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -47,6 +48,7 @@ export default function SuppliersPage() {
       setLoading(false);
       return;
     }
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -57,15 +59,20 @@ export default function SuppliersPage() {
           ...(search.trim() ? { search: search.trim() } : {}),
         },
       });
+      if (reqId !== requestSeqRef.current) return;
       setRows(res?.data?.suppliers || res?.data?.items || []);
       setMeta({
         total: res?.meta?.total ?? 0,
         totalPages: res?.meta?.totalPages ?? 1,
       });
     } catch (err) {
-      setError(err.message);
+      if (reqId === requestSeqRef.current) {
+        setError(err.message);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [activeCompanyId, page, search]);
 

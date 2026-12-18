@@ -11,13 +11,14 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
+import { AiResponseRenderer } from '@/components/ai/AiResponseRenderer';
 import { Card, LoadingSpinner } from '@/components/ui/States';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { PERMISSIONS } from '@/constants/permissions';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { apiClient } from '@/lib/apiClient';
-import { formatDate } from '@/lib/format';
+import { formatDate, safeExternalUrl } from '@/lib/format';
 
 const SEVERITY_BADGE = {
   CRITICAL: 'bg-rose-100 text-rose-800 border-rose-200',
@@ -99,6 +100,7 @@ export function ComplianceCheckerSection({
   };
 
   const handleLookupCountryRules = async () => {
+    if (!can(PERMISSIONS.INTELLIGENCE_COMPLIANCE_VIEW)) return;
     if (!effectiveDestination) {
       toast.error('Select a destination country');
       return;
@@ -118,6 +120,10 @@ export function ComplianceCheckerSection({
   };
 
   const executeComplianceCheck = async (overridePayload = null) => {
+    if (!can(PERMISSIONS.INTELLIGENCE_COMPLIANCE_ASSESS)) {
+      toast.error('You do not have permission to run export compliance checks');
+      return;
+    }
     setRunningCheck(true);
     try {
       const body = overridePayload || {
@@ -515,34 +521,24 @@ export function ComplianceCheckerSection({
       {/* Detailed Compliance Report */}
       {activeAssessment && (
         <div className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-base font-bold text-[#082B4C]">
-                  Compliance Assessment Report
-                </h3>
-                {activeAssessment.assessmentNumber && (
-                  <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-700">
-                    {activeAssessment.assessmentNumber}
-                  </span>
-                )}
-              </div>
-              <p className="mt-1 text-xs text-slate-600">{activeAssessment.executiveSummary}</p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <StatusBadge value={activeAssessment.overallStatus} />
-              <span className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-semibold text-[#082B4C]">
-                {activeAssessment.complianceScore !== null && activeAssessment.complianceScore !== undefined
-                  ? `Score: ${activeAssessment.complianceScore}/100`
-                  : 'Score: VERIFICATION_REQUIRED'}
-              </span>
-              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-slate-700">
-                {activeAssessment.provider}
-                {activeAssessment.model ? ` (${activeAssessment.model})` : ''}
-              </span>
-            </div>
-          </div>
+          <AiResponseRenderer
+            response={activeAssessment}
+            title="Compliance Assessment Report"
+            subtitle={activeAssessment.assessmentNumber || ''}
+            showMissingWarnings={false}
+            showRecommendations={false}
+            showCitations={false}
+            headerBadges={
+              <>
+                <StatusBadge value={activeAssessment.overallStatus} />
+                <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[10px] font-semibold text-[#082B4C]">
+                  {activeAssessment.complianceScore !== null && activeAssessment.complianceScore !== undefined
+                    ? `Score: ${activeAssessment.complianceScore}/100`
+                    : 'Score: VERIFICATION_REQUIRED'}
+                </span>
+              </>
+            }
+          />
 
           {activeAssessment.complianceScoreMethodology && (
             <p className="text-[11px] text-slate-500">{activeAssessment.complianceScoreMethodology}</p>
@@ -653,25 +649,28 @@ export function ComplianceCheckerSection({
                       <span className="font-semibold">Action: </span>
                       {f.recommendedAction}
                     </p>
-                    {f.source?.sourceName && (
-                      <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-1.5 text-[11px] text-slate-600">
-                        <span>Source: {f.source.sourceName}</span>
-                        {f.source.lastVerifiedDate && (
-                          <span>(Verified: {formatDate(f.source.lastVerifiedDate)})</span>
-                        )}
-                        {f.source.sourceUrl && (
-                          <a
-                            href={f.source.sourceUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 font-medium text-[#078F85] hover:underline"
-                          >
-                            Official Portal
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
-                      </div>
-                    )}
+                    {f.source?.sourceName && (() => {
+                      const safeSourceUrl = safeExternalUrl(f.source?.sourceUrl);
+                      return (
+                        <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-1.5 text-[11px] text-slate-600">
+                          <span>Source: {f.source.sourceName}</span>
+                          {f.source.lastVerifiedDate && (
+                            <span>(Verified: {formatDate(f.source.lastVerifiedDate)})</span>
+                          )}
+                          {safeSourceUrl && (
+                            <a
+                              href={safeSourceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-medium text-[#078F85] hover:underline"
+                            >
+                              Official Portal
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 ))}
               </div>
@@ -680,37 +679,17 @@ export function ComplianceCheckerSection({
 
           {/* Verified Official Sources */}
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs">
-            <p className="font-bold text-[#082B4C]">Verified Regulatory References Used</p>
-            {(activeAssessment.officialSources || []).length === 0 ? (
-              <p className="mt-1 text-slate-500">
-                No verified regulatory references were matched for this destination; confirm directly with official customs portals.
-              </p>
-            ) : (
-              <ul className="mt-2 space-y-1">
-                {activeAssessment.officialSources.map((src, i) => (
-                  <li key={i} className="flex flex-wrap items-center gap-2">
-                    {src.sourceUrl ? (
-                      <a
-                        href={src.sourceUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-medium text-[#078F85] hover:underline"
-                      >
-                        {src.sourceName}
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    ) : (
-                      <span>{src.sourceName}</span>
-                    )}
-                    {src.lastVerifiedDate && (
-                      <span className="text-[11px] text-slate-500">
-                        · Verified {formatDate(src.lastVerifiedDate)}
-                      </span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            )}
+            <AiResponseRenderer
+              response={activeAssessment}
+              content={false}
+              showHeader={false}
+              showFallbackNotice={false}
+              showVerifiedFacts={false}
+              showMissingWarnings={false}
+              showRecommendations={false}
+              citationsTitle="Verified Regulatory References Used"
+              emptyMessage="No verified regulatory references were matched for this destination; confirm directly with official customs portals."
+            />
           </div>
         </div>
       )}

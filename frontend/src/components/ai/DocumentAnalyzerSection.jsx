@@ -8,15 +8,14 @@ import {
   Columns3,
   FileSearch,
   History,
-  Info,
   Loader2,
   RefreshCw,
   ShieldAlert,
-  ShieldCheck,
   Sparkles,
   UploadCloud,
   XCircle,
 } from 'lucide-react';
+import { AiResponseRenderer } from '@/components/ai/AiResponseRenderer';
 import { ErrorAlert } from '@/components/ui/States';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { PERMISSIONS } from '@/constants/permissions';
@@ -463,53 +462,32 @@ export function DocumentAnalyzerSection() {
             <div className="space-y-5">
               {/* Overview & Provider Card */}
               <div className="rounded-2xl border border-surface-border bg-white p-5 shadow-card">
-                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-surface-border pb-3">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-base font-bold text-[#082B4C]">
-                        Analysis Report {activeAnalysis.analysisNumber || ''}
-                      </h3>
-                      <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${SEVERITY_BADGE_STYLES[activeAnalysis.severity] || SEVERITY_BADGE_STYLES.NONE}`}>
-                        Severity: {activeAnalysis.severity || 'NONE'}
-                      </span>
-                      <span className="rounded-full border border-surface-border bg-surface-canvas px-2.5 py-0.5 text-[11px] font-semibold text-[#082B4C]">
-                        Confidence: {Math.round((activeAnalysis.confidence || 0) * 100)}%
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-ink-secondary">{activeAnalysis.explanation}</p>
-                  </div>
-
-                  {can(PERMISSIONS.AI_PROCESS_DOCUMENT) && (
-                    <button
-                      type="button"
-                      disabled={analyzing}
-                      onClick={() => runAnalysis(activeAnalysis.documentIds || selectedDocIds)}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-surface-border bg-surface-canvas px-3 py-1.5 text-xs font-semibold text-[#082B4C] hover:border-[#08B6A5]"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5 text-[#08B6A5]" />
-                      Rerun Analysis
-                    </button>
-                  )}
-                </div>
-
-                {activeAnalysis.fallbackUsed && (
-                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
-                    <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" />
-                    <span>
-                      Using deterministic analyzer fallback ({activeAnalysis.provider}
-                      {activeAnalysis.fallbackReason ? `: ${activeAnalysis.fallbackReason}` : ''}). Original uploaded files and records remain unchanged.
+                <AiResponseRenderer
+                  response={activeAnalysis}
+                  title={`Analysis Report ${activeAnalysis.analysisNumber || ''}`.trim()}
+                  showMissingWarnings={false}
+                  showRecommendations={false}
+                  showCitations={false}
+                  headerBadges={
+                    <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${SEVERITY_BADGE_STYLES[activeAnalysis.severity] || SEVERITY_BADGE_STYLES.NONE}`}>
+                      Severity: {activeAnalysis.severity || 'NONE'}
                     </span>
-                  </div>
-                )}
-
-                <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-ink-secondary">
-                  <ShieldCheck className="h-3.5 w-3.5 text-[#078F85]" />
-                  <span>Provider: <strong>{activeAnalysis.provider}</strong>{activeAnalysis.model ? ` (${activeAnalysis.model})` : ''}</span>
-                  {activeAnalysis.usage?.totalTokens > 0 && (
-                    <span>· {activeAnalysis.usage.totalTokens} tokens</span>
-                  )}
-                  <span>· Human confirmation required before applying any recommended correction.</span>
-                </div>
+                  }
+                  headerActions={
+                    can(PERMISSIONS.AI_PROCESS_DOCUMENT) && (
+                      <button
+                        type="button"
+                        disabled={analyzing}
+                        onClick={() => runAnalysis(activeAnalysis.documentIds || selectedDocIds)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-surface-border bg-surface-canvas px-3 py-1.5 text-xs font-semibold text-[#082B4C] hover:border-[#08B6A5]"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5 text-[#08B6A5]" />
+                        Rerun Analysis
+                      </button>
+                    )
+                  }
+                  disclaimer="Human confirmation required before applying any recommended correction."
+                />
               </div>
 
               {/* Recommended Corrections (Human-in-the-Loop) */}

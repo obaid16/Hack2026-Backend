@@ -341,7 +341,7 @@ describe('Public Landing Page & AI Export Copilot', () => {
 
     render(<AiAssistantPage />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Document Analyzer' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Document Analyzer' }));
     const checkbox1 = await screen.findByLabelText(/Buyer PO #1/i);
     const checkbox2 = await screen.findByLabelText(/Commercial Invoice #1/i);
     fireEvent.click(checkbox1);

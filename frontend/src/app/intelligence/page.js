@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -9,10 +9,12 @@ import {
   Calculator,
   Compass,
   Globe,
+  RefreshCw,
   Send,
   ShieldAlert,
   TrendingUp,
 } from 'lucide-react';
+import { AiResponseRenderer } from '@/components/ai/AiResponseRenderer';
 import { ContextualAiButton, ContextualAiModal } from '@/components/ai/ContextualAiPanel';
 import { ComplianceCheckerSection } from '@/components/intelligence/ComplianceCheckerSection';
 import { ExportInsightsSection } from '@/components/intelligence/ExportInsightsSection';
@@ -23,6 +25,7 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { PERMISSIONS } from '@/constants/permissions';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
+import { handleTabListKeyDown, useQueryTab } from '@/hooks/useQueryTab';
 import { apiClient } from '@/lib/apiClient';
 import { formatCurrency, formatDate } from '@/lib/format';
 
@@ -32,22 +35,94 @@ const TradeRouteMap = dynamic(() => import('@/components/maps/TradeRouteMap'), {
 });
 
 const TABS = [
-  { id: 'hs', label: 'HS Code Assistant', icon: Compass },
-  { id: 'compliance', label: 'Countries & Compliance', icon: Globe },
-  { id: 'costing', label: 'Export Costing & FX', icon: Calculator },
-  { id: 'market', label: 'Market Intelligence', icon: TrendingUp },
-  { id: 'risk', label: 'Risk Assessments', icon: ShieldAlert },
-  { id: 'insights', label: 'AI Export Insights', icon: BarChart3 },
-  { id: 'assistant', label: 'AI Trade Assistant', icon: Bot },
+  { id: 'hs', label: 'HS Code Assistant', icon: Compass, perm: PERMISSIONS.INTELLIGENCE_HS_VIEW },
+  { id: 'compliance', label: 'Countries & Compliance', icon: Globe, perm: PERMISSIONS.INTELLIGENCE_COMPLIANCE_VIEW },
+  { id: 'costing', label: 'Export Costing & FX', icon: Calculator, perm: PERMISSIONS.INTELLIGENCE_COST_VIEW },
+  { id: 'market', label: 'Market Intelligence', icon: TrendingUp, perm: PERMISSIONS.INTELLIGENCE_MARKET_VIEW },
+  { id: 'risk', label: 'Risk Assessments', icon: ShieldAlert, perm: PERMISSIONS.INTELLIGENCE_RISK_VIEW },
+  { id: 'insights', label: 'AI Export Insights', icon: BarChart3, perm: PERMISSIONS.INTELLIGENCE_MARKET_VIEW },
+  { id: 'assistant', label: 'AI Trade Assistant', icon: Bot, perm: PERMISSIONS.INTELLIGENCE_ASSISTANT_USE },
 ];
+
+const TAB_RESOURCES = {
+  hs: ['products', 'countries', 'hsRecommendations'],
+  compliance: ['products', 'shipments', 'documents', 'countries', 'assessments'],
+  costing: ['costEstimates', 'fxRates'],
+  market: ['marketReports'],
+  risk: ['orders', 'shipments', 'riskAssessments'],
+  insights: ['products', 'countries'],
+  assistant: ['conversations'],
+};
+
+const RESOURCE_SPECS = {
+  products: {
+    perm: PERMISSIONS.PRODUCTS_READ,
+    request: () => apiClient.get('/products', { params: { limit: 100 } }),
+  },
+  orders: {
+    perm: PERMISSIONS.ORDERS_READ,
+    request: () => apiClient.get('/orders', { params: { limit: 50 } }),
+  },
+  shipments: {
+    perm: PERMISSIONS.SHIPMENTS_READ,
+    request: () => apiClient.get('/shipments', { params: { limit: 50 } }),
+  },
+  documents: {
+    perm: PERMISSIONS.DOCUMENTS_VIEW,
+    request: () => apiClient.get('/documents', { params: { limit: 50 } }),
+  },
+  hsRecommendations: {
+    perm: PERMISSIONS.INTELLIGENCE_HS_VIEW,
+    request: () => apiClient.get('/intelligence/hs-codes/recommendations', { params: { limit: 20 } }),
+  },
+  countries: {
+    perm: PERMISSIONS.INTELLIGENCE_COMPLIANCE_VIEW,
+    request: () => apiClient.get('/intelligence/countries'),
+  },
+  assessments: {
+    perm: PERMISSIONS.INTELLIGENCE_COMPLIANCE_VIEW,
+    request: () => apiClient.get('/intelligence/compliance/assessments', { params: { limit: 20 } }),
+  },
+  costEstimates: {
+    perm: PERMISSIONS.INTELLIGENCE_COST_VIEW,
+    request: () => apiClient.get('/intelligence/cost-estimates', { params: { limit: 20 } }),
+  },
+  fxRates: {
+    perm: PERMISSIONS.INTELLIGENCE_COST_VIEW,
+    request: () => apiClient.get('/intelligence/exchange-rates', { params: { baseCurrency: 'USD' } }),
+  },
+  marketReports: {
+    perm: PERMISSIONS.INTELLIGENCE_MARKET_VIEW,
+    request: () => apiClient.get('/intelligence/market-research', { params: { limit: 15 } }),
+  },
+  riskAssessments: {
+    perm: PERMISSIONS.INTELLIGENCE_RISK_VIEW,
+    request: () => apiClient.get('/intelligence/risk-assessments', { params: { limit: 20 } }),
+  },
+  conversations: {
+    perm: PERMISSIONS.INTELLIGENCE_ASSISTANT_USE,
+    request: () => apiClient.get('/intelligence/assistant/conversations'),
+  },
+};
 
 function IntelligenceWorkspace() {
   const searchParams = useSearchParams();
   const toast = useToast();
   const { activeCompanyId, can } = useAuth();
+  const canRef = useRef(can);
+  canRef.current = can;
 
-  const [tab, setTab] = useState(searchParams.get('tab') || 'hs');
+  const visibleTabs = useMemo(
+    () => TABS.filter((item) => !item.perm || can(item.perm)),
+    [can]
+  );
+  const visibleTabIds = useMemo(
+    () => (visibleTabs.length > 0 ? visibleTabs.map((item) => item.id) : TABS.map((item) => item.id)),
+    [visibleTabs]
+  );
+  const [tab, setTab] = useQueryTab(visibleTabIds, visibleTabIds[0] || 'hs');
   const [error, setError] = useState('');
+  const [loadingTab, setLoadingTab] = useState(false);
 
   // Shared entity lists
   const [products, setProducts] = useState([]);
@@ -80,6 +155,7 @@ function IntelligenceWorkspace() {
   // Tab 4: Market Research
   const [marketReports, setMarketReports] = useState([]);
   const [marketHs, setMarketHs] = useState('610910');
+  const [marketOrigin, setMarketOrigin] = useState('India');
   const [marketDest, setMarketDest] = useState('Germany, United States, UAE');
 
   // Tab 5: Risk
@@ -94,56 +170,155 @@ function IntelligenceWorkspace() {
   const [askingAi, setAskingAi] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
 
-  const loadWorkspace = useCallback(async () => {
-    if (!activeCompanyId) return;
-    setError('');
-    try {
-      const results = await Promise.allSettled([
-        apiClient.get('/products', { params: { limit: 100 } }),
-        apiClient.get('/orders', { params: { limit: 50 } }),
-        apiClient.get('/shipments', { params: { limit: 50 } }),
-        apiClient.get('/intelligence/hs-codes/recommendations', { params: { limit: 20 } }),
-        apiClient.get('/intelligence/countries'),
-        apiClient.get('/intelligence/compliance/assessments', { params: { limit: 20 } }),
-        apiClient.get('/intelligence/cost-estimates', { params: { limit: 20 } }),
-        apiClient.get('/intelligence/exchange-rates', { params: { baseCurrency: 'USD' } }),
-        apiClient.get('/intelligence/market-research', { params: { limit: 15 } }),
-        apiClient.get('/intelligence/risk-assessments', { params: { limit: 20 } }),
-        apiClient.get('/intelligence/assistant/conversations'),
-        apiClient.get('/documents', { params: { limit: 50 } }),
-      ]);
-
-      if (results[0].status === 'fulfilled') setProducts(results[0].value?.data?.products || []);
-      if (results[1].status === 'fulfilled') setOrders(results[1].value?.data?.orders || []);
-      if (results[2].status === 'fulfilled') setShipments(results[2].value?.data?.shipments || []);
-      if (results[3].status === 'fulfilled')
-        setHsRecommendations(results[3].value?.data?.recommendations || []);
-      if (results[4].status === 'fulfilled')
-        setCountries(results[4].value?.data?.countries || results[4].value?.data?.items || []);
-      if (results[5].status === 'fulfilled')
-        setAssessments(results[5].value?.data?.assessments || []);
-      if (results[6].status === 'fulfilled')
-        setCostEstimates(results[6].value?.data?.estimates || results[6].value?.data?.costEstimates || []);
-      if (results[7].status === 'fulfilled') setFxRates(results[7].value?.data || null);
-      if (results[8].status === 'fulfilled')
-        setMarketReports(results[8].value?.data?.reports || results[8].value?.data?.items || []);
-      if (results[9].status === 'fulfilled')
-        setRiskAssessments(results[9].value?.data?.assessments || []);
-      if (results[10].status === 'fulfilled')
-        setConversations(results[10].value?.data?.conversations || []);
-      if (results[11].status === 'fulfilled')
-        setDocuments(results[11].value?.data?.documents || []);
-    } catch (err) {
-      setError(err.message);
-    }
-  }, [activeCompanyId]);
+  const cacheRef = useRef({
+    companyId: null,
+    loaded: new Set(),
+    inFlight: new Map(),
+  });
 
   useEffect(() => {
-    loadWorkspace();
-  }, [loadWorkspace]);
+    if (cacheRef.current.companyId === activeCompanyId) return;
+    cacheRef.current.companyId = activeCompanyId;
+    cacheRef.current.loaded.clear();
+    cacheRef.current.inFlight.clear();
+    setProducts([]);
+    setOrders([]);
+    setShipments([]);
+    setDocuments([]);
+    setHsRecommendations([]);
+    setCountries([]);
+    setAssessments([]);
+    setCostEstimates([]);
+    setFxRates(null);
+    setMarketReports([]);
+    setRiskAssessments([]);
+    setConversations([]);
+    setActiveConv(null);
+    setError('');
+  }, [activeCompanyId]);
+
+  const applyResourcePayload = useCallback((key, res) => {
+    const data = res?.data;
+    switch (key) {
+      case 'products':
+        setProducts(data?.products || []);
+        break;
+      case 'orders':
+        setOrders(data?.orders || []);
+        break;
+      case 'shipments':
+        setShipments(data?.shipments || []);
+        break;
+      case 'documents':
+        setDocuments(data?.documents || []);
+        break;
+      case 'hsRecommendations':
+        setHsRecommendations(data?.recommendations || []);
+        break;
+      case 'countries':
+        setCountries(data?.countries || data?.items || []);
+        break;
+      case 'assessments':
+        setAssessments(data?.assessments || []);
+        break;
+      case 'costEstimates':
+        setCostEstimates(data?.estimates || data?.costEstimates || []);
+        break;
+      case 'fxRates':
+        setFxRates(data || null);
+        break;
+      case 'marketReports':
+        setMarketReports(data?.reports || data?.items || []);
+        break;
+      case 'riskAssessments':
+        setRiskAssessments(data?.assessments || []);
+        break;
+      case 'conversations':
+        setConversations(data?.conversations || []);
+        break;
+      default:
+        break;
+    }
+  }, []);
+
+  const loadResources = useCallback(
+    async (keys = [], { force = false } = {}) => {
+      if (!activeCompanyId) return;
+      const cache = cacheRef.current;
+      const targetCompany = activeCompanyId;
+
+      const eligibleKeys = keys.filter((key) => {
+        const spec = RESOURCE_SPECS[key];
+        if (!spec) return false;
+        if (spec.perm && !canRef.current(spec.perm)) return false;
+        if (!force && cache.loaded.has(key)) return false;
+        return true;
+      });
+
+      if (eligibleKeys.length === 0) return;
+
+      setLoadingTab(true);
+      setError('');
+
+      try {
+        const results = await Promise.allSettled(
+          eligibleKeys.map((key) => {
+            if (!force && cache.inFlight.has(key)) {
+              return cache.inFlight.get(key);
+            }
+            const reqPromise = RESOURCE_SPECS[key]
+              .request()
+              .then((res) => {
+                if (cacheRef.current.companyId === targetCompany) {
+                  applyResourcePayload(key, res);
+                  cacheRef.current.loaded.add(key);
+                }
+                return res;
+              })
+              .finally(() => {
+                if (cacheRef.current.inFlight.get(key) === reqPromise) {
+                  cacheRef.current.inFlight.delete(key);
+                }
+              });
+            cache.inFlight.set(key, reqPromise);
+            return reqPromise;
+          })
+        );
+
+        const failed = results.find((r) => r.status === 'rejected');
+        if (failed && cacheRef.current.companyId === targetCompany) {
+          setError(failed.reason?.message || 'Unable to load export intelligence data');
+        }
+      } catch (err) {
+        setError(err.message);
+      } finally {
+        if (cacheRef.current.companyId === targetCompany) {
+          setLoadingTab(false);
+        }
+      }
+    },
+    [activeCompanyId, applyResourcePayload]
+  );
+
+  const loadTabData = useCallback(
+    (tabId, opts) => {
+      const resourceKeys = TAB_RESOURCES[tabId] || [];
+      return loadResources(resourceKeys, opts);
+    },
+    [loadResources]
+  );
+
+  useEffect(() => {
+    if (!activeCompanyId || visibleTabs.length === 0) return;
+    loadTabData(tab);
+  }, [activeCompanyId, tab, visibleTabs.length, loadTabData]);
 
   const handleCalculateCost = async (e) => {
     e.preventDefault();
+    if (!can(PERMISSIONS.INTELLIGENCE_COST_CREATE)) {
+      toast.error('You do not have permission to create cost estimates');
+      return;
+    }
     try {
       await apiClient.post('/intelligence/cost-estimates', {
         quantity: Number(costForm.quantity),
@@ -158,7 +333,7 @@ function IntelligenceWorkspace() {
         },
       });
       toast.success('Export landed cost estimate saved');
-      await loadWorkspace();
+      await loadResources(['costEstimates', 'fxRates'], { force: true });
     } catch (err) {
       toast.error(err.message);
     }
@@ -166,6 +341,10 @@ function IntelligenceWorkspace() {
 
   const handleRunMarketResearch = async (e) => {
     e.preventDefault();
+    if (!can(PERMISSIONS.INTELLIGENCE_MARKET_RESEARCH)) {
+      toast.error('You do not have permission to run market research');
+      return;
+    }
     const destList = marketDest
       .split(',')
       .map((s) => s.trim())
@@ -173,12 +352,12 @@ function IntelligenceWorkspace() {
     if (destList.length === 0) return;
     try {
       await apiClient.post('/intelligence/market-research', {
-        hsCode: marketHs.trim(),
-        originCountry: 'India',
+        ...(marketHs.trim() ? { hsCode: marketHs.trim() } : {}),
+        ...(marketOrigin.trim() ? { originCountry: marketOrigin.trim() } : {}),
         destinationCountries: destList,
       });
       toast.success('Market intelligence report generated');
-      await loadWorkspace();
+      await loadResources(['marketReports'], { force: true });
     } catch (err) {
       toast.error(err.message);
     }
@@ -186,6 +365,10 @@ function IntelligenceWorkspace() {
 
   const handleRunRiskAssessment = async (e) => {
     e.preventDefault();
+    if (!can(PERMISSIONS.INTELLIGENCE_RISK_CREATE)) {
+      toast.error('You do not have permission to create risk assessments');
+      return;
+    }
     if (!riskEntityId) {
       toast.error('Select a source Order or Shipment');
       return;
@@ -196,7 +379,7 @@ function IntelligenceWorkspace() {
         sourceEntityId: riskEntityId,
       });
       toast.success('Risk assessment completed');
-      await loadWorkspace();
+      await loadResources(['riskAssessments'], { force: true });
     } catch (err) {
       toast.error(err.message);
     }
@@ -204,6 +387,10 @@ function IntelligenceWorkspace() {
 
   const handleAskAssistant = async (e) => {
     e.preventDefault();
+    if (!can(PERMISSIONS.INTELLIGENCE_ASSISTANT_USE)) {
+      toast.error('You do not have permission to query the AI assistant');
+      return;
+    }
     if (question.trim().length < 2) return;
     setAskingAi(true);
     try {
@@ -211,16 +398,22 @@ function IntelligenceWorkspace() {
         question: question.trim(),
         ...(activeConv?._id ? { conversationId: activeConv._id } : {}),
       });
-      const updated = res?.data?.conversation || {
+      const dataPayload = res?.data || {};
+      const assistantMessage = {
+        ...dataPayload,
+        role: 'assistant',
+        content: dataPayload.answer || dataPayload.reply || 'Response received.',
+      };
+      const updated = dataPayload.conversation || {
         messages: [
           ...(activeConv?.messages || []),
           { role: 'user', content: question.trim() },
-          { role: 'assistant', content: res?.data?.answer || res?.data?.reply || 'Response received.' },
+          assistantMessage,
         ],
       };
       setActiveConv(updated);
       setQuestion('');
-      await loadWorkspace();
+      await loadResources(['conversations'], { force: true });
     } catch (err) {
       toast.error(err.message);
     } finally {
@@ -235,36 +428,79 @@ function IntelligenceWorkspace() {
       title="Export Intelligence & Compliance Copilot"
       subtitle="HS classification guidance, destination compliance, landed costing, risk scoring, and trade assistant"
       actions={
-        <ContextualAiButton
-          label="Explain HS & Costing"
-          onClick={() => setAiModalOpen(true)}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={loadingTab}
+            onClick={() => loadTabData(tab, { force: true })}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loadingTab ? 'animate-spin' : ''}`} aria-hidden="true" />
+            Refresh Tab
+          </button>
+          {can(PERMISSIONS.INTELLIGENCE_ASSISTANT_USE) && (
+            <ContextualAiButton
+              label="Explain HS & Costing"
+              onClick={() => setAiModalOpen(true)}
+            />
+          )}
+        </div>
       }
     >
       <div className="space-y-6">
-        <ErrorAlert message={error} onRetry={loadWorkspace} />
+        <ErrorAlert message={error} onRetry={() => loadTabData(tab, { force: true })} />
 
+        {loadingTab && (
+          <div role="status" aria-live="polite" className="text-xs font-medium text-ink-secondary">
+            Loading intelligence data...
+          </div>
+        )}
+
+        {visibleTabs.length === 0 ? (
+          <Card title="Export Intelligence Restricted">
+            <p className="text-xs text-slate-600">
+              Your current role does not have permission to view any Export Intelligence modules.
+            </p>
+          </Card>
+        ) : (
+          <>
         {/* Sub-navigation */}
-        <div className="flex flex-wrap gap-2 border-b border-surface-border pb-3">
-          {TABS.map((t) => {
+        <div
+          role="tablist"
+          aria-label="Export intelligence sections"
+          className="flex gap-1.5 overflow-x-auto border-b border-surface-border pb-3 sm:flex-wrap sm:gap-2"
+        >
+          {visibleTabs.map((t) => {
             const Icon = t.icon;
             return (
               <button
                 key={t.id}
+                id={`intel-tab-${t.id}`}
                 type="button"
+                role="tab"
+                aria-selected={tab === t.id}
+                aria-controls={`intel-tabpanel-${t.id}`}
+                tabIndex={tab === t.id ? 0 : -1}
                 onClick={() => setTab(t.id)}
-                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+                onKeyDown={(e) => handleTabListKeyDown(e, visibleTabIds, tab, setTab, 'intel-tab')}
+                className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
                   tab === t.id
                     ? 'bg-[#082B4C] text-white shadow-sm'
                     : 'border border-surface-border bg-white text-ink-secondary hover:bg-surface-canvas hover:text-ink-primary'
                 }`}
               >
-                <Icon className="h-4 w-4" />
+                <Icon className="h-4 w-4" aria-hidden="true" />
                 {t.label}
               </button>
             );
           })}
         </div>
+
+        <div
+          role="tabpanel"
+          id={`intel-tabpanel-${tab}`}
+          aria-labelledby={`intel-tab-${tab}`}
+        >
 
         {/* 1. HS CODE ASSISTANT */}
         {tab === 'hs' && (
@@ -273,7 +509,7 @@ function IntelligenceWorkspace() {
             countries={countries}
             hsRecommendations={hsRecommendations}
             initialProductId={hsProductId}
-            onRefresh={loadWorkspace}
+            onRefresh={() => loadResources(['hsRecommendations'], { force: true })}
           />
         )}
 
@@ -285,7 +521,7 @@ function IntelligenceWorkspace() {
             documents={documents}
             countries={countries}
             assessments={assessments}
-            onRefresh={loadWorkspace}
+            onRefresh={() => loadResources(['assessments'], { force: true })}
             TradeRouteMapComponent={TradeRouteMap}
           />
         )}
@@ -303,10 +539,11 @@ function IntelligenceWorkspace() {
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <Card title="Export Costing & Margin Calculator">
               <form onSubmit={handleCalculateCost} className="space-y-3 text-xs">
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="block font-semibold text-slate-700">Quantity *</label>
+                    <label htmlFor="cost-qty" className="block font-semibold text-slate-700">Quantity *</label>
                     <input
+                      id="cost-qty"
                       type="number"
                       min="1"
                       value={costForm.quantity}
@@ -315,8 +552,9 @@ function IntelligenceWorkspace() {
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700">Incoterm *</label>
+                    <label htmlFor="cost-incoterm" className="block font-semibold text-slate-700">Incoterm *</label>
                     <select
+                      id="cost-incoterm"
                       value={costForm.incoterm}
                       onChange={(e) => setCostForm({ ...costForm, incoterm: e.target.value })}
                       className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -331,8 +569,9 @@ function IntelligenceWorkspace() {
                     </select>
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700">Cost Currency</label>
+                    <label htmlFor="cost-curr" className="block font-semibold text-slate-700">Cost Currency *</label>
                     <input
+                      id="cost-curr"
                       type="text"
                       maxLength={3}
                       value={costForm.costCurrency}
@@ -341,8 +580,20 @@ function IntelligenceWorkspace() {
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700">Selling Price Total</label>
+                    <label htmlFor="cost-sell-curr" className="block font-semibold text-slate-700">Selling Currency *</label>
                     <input
+                      id="cost-sell-curr"
+                      type="text"
+                      maxLength={3}
+                      value={costForm.sellingCurrency}
+                      onChange={(e) => setCostForm({ ...costForm, sellingCurrency: e.target.value.toUpperCase() })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="cost-sell-total" className="block font-semibold text-slate-700">Selling Price Total</label>
+                    <input
+                      id="cost-sell-total"
                       type="number"
                       min="0"
                       value={costForm.sellingPriceTotal}
@@ -351,8 +602,9 @@ function IntelligenceWorkspace() {
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700">Product Cost</label>
+                    <label htmlFor="cost-prod-cost" className="block font-semibold text-slate-700">Product Cost</label>
                     <input
+                      id="cost-prod-cost"
                       type="number"
                       min="0"
                       value={costForm.productCost}
@@ -361,8 +613,9 @@ function IntelligenceWorkspace() {
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-700">Freight Charges</label>
+                    <label htmlFor="cost-freight" className="block font-semibold text-slate-700">Freight Charges</label>
                     <input
+                      id="cost-freight"
                       type="number"
                       min="0"
                       value={costForm.freightCharges}
@@ -370,13 +623,26 @@ function IntelligenceWorkspace() {
                       className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                     />
                   </div>
+                  <div>
+                    <label htmlFor="cost-insurance" className="block font-semibold text-slate-700">Insurance Charges</label>
+                    <input
+                      id="cost-insurance"
+                      type="number"
+                      min="0"
+                      value={costForm.insuranceCharges}
+                      onChange={(e) => setCostForm({ ...costForm, insuranceCharges: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
                 </div>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-brand-600 px-4 py-2 font-semibold text-white hover:bg-brand-700"
-                >
-                  Calculate Landed Cost & Margin
-                </button>
+                {can(PERMISSIONS.INTELLIGENCE_COST_CREATE) && (
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-brand-600 px-4 py-2 font-semibold text-white hover:bg-brand-700"
+                  >
+                    Calculate Landed Cost &amp; Margin
+                  </button>
+                )}
               </form>
             </Card>
 
@@ -414,28 +680,40 @@ function IntelligenceWorkspace() {
         {/* 4. MARKET RESEARCH */}
         {tab === 'market' && (
           <Card title="International Market Intelligence">
-            <form onSubmit={handleRunMarketResearch} className="mb-4 flex flex-wrap gap-2">
-              <input
-                type="text"
-                value={marketHs}
-                onChange={(e) => setMarketHs(e.target.value)}
-                placeholder="HS Code"
-                className="w-32 rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
-              <input
-                type="text"
-                value={marketDest}
-                onChange={(e) => setMarketDest(e.target.value)}
-                placeholder="Comma-separated destination countries"
-                className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
-              <button
-                type="submit"
-                className="rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white"
-              >
-                Analyze Markets
-              </button>
-            </form>
+            {can(PERMISSIONS.INTELLIGENCE_MARKET_RESEARCH) && (
+              <form onSubmit={handleRunMarketResearch} className="mb-4 flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  aria-label="Market research HS code"
+                  value={marketHs}
+                  onChange={(e) => setMarketHs(e.target.value)}
+                  placeholder="HS Code"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:w-32"
+                />
+                <input
+                  type="text"
+                  aria-label="Market research origin country"
+                  value={marketOrigin}
+                  onChange={(e) => setMarketOrigin(e.target.value)}
+                  placeholder="Origin country"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:w-36"
+                />
+                <input
+                  type="text"
+                  aria-label="Market research destination countries"
+                  value={marketDest}
+                  onChange={(e) => setMarketDest(e.target.value)}
+                  placeholder="Comma-separated destination countries"
+                  className="min-w-0 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:flex-1"
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white"
+                >
+                  Analyze Markets
+                </button>
+              </form>
+            )}
             <div className="space-y-3 text-xs">
               {marketReports.map((r) => (
                 <div key={r._id} className="rounded-xl border border-slate-200 p-4">
@@ -452,38 +730,43 @@ function IntelligenceWorkspace() {
         {/* 5. RISK ASSESSMENTS */}
         {tab === 'risk' && (
           <Card title="Export Risk Assessments">
-            <form onSubmit={handleRunRiskAssessment} className="mb-4 flex flex-wrap gap-2">
-              <select
-                value={riskEntityType}
-                onChange={(e) => {
-                  setRiskEntityType(e.target.value);
-                  setRiskEntityId('');
-                }}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
-              >
-                <option value="SHIPMENT">SHIPMENT</option>
-                <option value="ORDER">ORDER</option>
-              </select>
-              <select
-                required
-                value={riskEntityId}
-                onChange={(e) => setRiskEntityId(e.target.value)}
-                className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
-              >
-                <option value="">Select {riskEntityType}...</option>
-                {riskEntities.map((item) => (
-                  <option key={item._id} value={item._id}>
-                    {item.shipmentNumber || item.orderNumber || item._id}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="submit"
-                className="rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white"
-              >
-                Run Risk Audit
-              </button>
-            </form>
+            {can(PERMISSIONS.INTELLIGENCE_RISK_CREATE) && (
+              <form onSubmit={handleRunRiskAssessment} className="mb-4 flex flex-wrap gap-2">
+                <select
+                  aria-label="Risk source entity type"
+                  value={riskEntityType}
+                  onChange={(e) => {
+                    setRiskEntityType(e.target.value);
+                    setRiskEntityId('');
+                  }}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:w-auto"
+                >
+                  <option value="SHIPMENT">SHIPMENT</option>
+                  <option value="ORDER">ORDER</option>
+                </select>
+                <select
+                  aria-label="Select risk source record"
+                  required
+                  aria-required="true"
+                  value={riskEntityId}
+                  onChange={(e) => setRiskEntityId(e.target.value)}
+                  className="min-w-0 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:flex-1"
+                >
+                  <option value="">Select {riskEntityType}...</option>
+                  {riskEntities.map((item) => (
+                    <option key={item._id} value={item._id}>
+                      {item.shipmentNumber || item.orderNumber || item._id}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white"
+                >
+                  Run Risk Audit
+                </button>
+              </form>
+            )}
             <div className="space-y-2 text-xs">
               {riskAssessments.map((ra) => (
                 <div key={ra._id} className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3">
@@ -515,35 +798,47 @@ function IntelligenceWorkspace() {
                 (activeConv?.messages || conversations[0]?.messages || []).map((msg, i) => (
                   <div
                     key={i}
-                    className={`rounded-lg p-3 ${
+                    className={`break-words rounded-lg p-3 ${
                       msg.role === 'user'
-                        ? 'ml-12 bg-brand-600 text-white'
-                        : 'mr-12 border border-slate-200 bg-white text-slate-800'
+                        ? 'ml-4 bg-brand-600 text-white sm:ml-12'
+                        : 'mr-4 border border-slate-200 bg-white text-slate-800 sm:mr-12'
                     }`}
                   >
-                    <p className="whitespace-pre-wrap">{msg.content}</p>
+                    {msg.role === 'user' ? (
+                      <p className="whitespace-pre-wrap">{msg.content}</p>
+                    ) : (
+                      <AiResponseRenderer
+                        response={msg}
+                        title="AI Export Intelligence Copilot"
+                        compact
+                      />
+                    )}
                   </div>
                 ))
               )}
             </div>
-            <form onSubmit={handleAskAssistant} className="flex gap-2">
+            <form onSubmit={handleAskAssistant} className="flex flex-col gap-2 sm:flex-row">
               <input
                 type="text"
+                aria-label="Ask ExportMate Intelligence Assistant"
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
                 placeholder="Ask ExportMate Intelligence Assistant..."
-                className="flex-1 rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
+                className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
               />
               <button
                 type="submit"
                 disabled={askingAi}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
               >
-                <Send className="h-4 w-4" />
+                <Send className="h-4 w-4" aria-hidden="true" />
                 {askingAi ? 'Thinking...' : 'Ask'}
               </button>
             </form>
           </Card>
+        )}
+        </div>
+          </>
         )}
       </div>
 

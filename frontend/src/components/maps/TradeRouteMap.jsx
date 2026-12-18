@@ -40,6 +40,21 @@ function getCoords(label) {
   return COUNTRY_COORDS[key] || null;
 }
 
+export function buildMarkerPopupElement(marker = {}) {
+  const container = document.createElement('div');
+  const titleEl = document.createElement('strong');
+  titleEl.textContent = String(marker.label || marker.country || '');
+  container.appendChild(titleEl);
+
+  if (marker.detail) {
+    container.appendChild(document.createElement('br'));
+    const detailEl = document.createElement('span');
+    detailEl.textContent = String(marker.detail);
+    container.appendChild(detailEl);
+  }
+  return container;
+}
+
 export default function TradeRouteMap({ markers = [], routes = [], heightClass = 'h-64' }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
@@ -75,7 +90,7 @@ export default function TradeRouteMap({ markers = [], routes = [], heightClass =
         fillOpacity: 0.9,
         weight: 2,
       })
-        .bindPopup(`<strong>${m.label || m.country}</strong>${m.detail ? `<br/>${m.detail}` : ''}`)
+        .bindPopup(buildMarkerPopupElement(m))
         .addTo(layerGroup);
     });
 

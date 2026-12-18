@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
@@ -57,6 +57,7 @@ export default function DocumentsPage() {
   const [categoryFilter, setCategoryFilter] = useState('');
   const [page, setPage] = useState(1);
   const [meta, setMeta] = useState({ total: 0, totalPages: 1 });
+  const requestSeqRef = useRef(0);
 
   // Entities for dropdown linking
   const [entityOptions, setEntityOptions] = useState({});
@@ -97,6 +98,7 @@ export default function DocumentsPage() {
       setLoading(false);
       return;
     }
+    const reqId = ++requestSeqRef.current;
     setLoading(true);
     setError('');
     try {
@@ -108,15 +110,20 @@ export default function DocumentsPage() {
           ...(categoryFilter ? { category: categoryFilter } : {}),
         },
       });
+      if (reqId !== requestSeqRef.current) return;
       setRows(res?.data?.documents || res?.data?.items || []);
       setMeta({
         total: res?.meta?.total ?? 0,
         totalPages: res?.meta?.totalPages ?? 1,
       });
     } catch (err) {
-      setError(err.message);
+      if (reqId === requestSeqRef.current) {
+        setError(err.message);
+      }
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [activeCompanyId, page, search, categoryFilter]);
 
@@ -388,18 +395,20 @@ export default function DocumentsPage() {
               type="button"
               onClick={() => handleDownload(row)}
               title="Signed Download"
-              className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              aria-label={`Download ${row.documentTitle || row.originalFileName || 'document'}`}
+              className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
             >
-              <Download className="h-4 w-4" />
+              <Download className="h-4 w-4" aria-hidden="true" />
             </button>
           )}
           <button
             type="button"
             onClick={() => openVersions(row)}
             title="Version History"
-            className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            aria-label={`View version history for ${row.documentTitle || row.originalFileName || 'document'}`}
+            className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
           >
-            <History className="h-4 w-4" />
+            <History className="h-4 w-4" aria-hidden="true" />
           </button>
           {(can(PERMISSIONS.AI_READ_PROCESSING) || can(PERMISSIONS.AI_PROCESS_DOCUMENT)) && (
             <button
@@ -474,6 +483,7 @@ export default function DocumentsPage() {
         searchPlaceholder="Search document number or title..."
         filters={
           <select
+            aria-label="Filter documents by category"
             value={categoryFilter}
             onChange={(e) => {
               setPage(1);
@@ -507,8 +517,9 @@ export default function DocumentsPage() {
         <form onSubmit={handleUpload} className="space-y-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Document Category *</label>
+              <label htmlFor="doc-upload-category" className="block text-xs font-semibold text-slate-700">Document Category *</label>
               <select
+                id="doc-upload-category"
                 value={uploadForm.category}
                 onChange={(e) => setUploadForm({ ...uploadForm, category: e.target.value })}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -521,8 +532,9 @@ export default function DocumentsPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Linked Entity Type *</label>
+              <label htmlFor="doc-upload-entity-type" className="block text-xs font-semibold text-slate-700">Linked Entity Type *</label>
               <select
+                id="doc-upload-entity-type"
                 value={uploadForm.entityType}
                 onChange={(e) => setUploadForm({ ...uploadForm, entityType: e.target.value, entityId: '' })}
                 className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -535,10 +547,12 @@ export default function DocumentsPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Linked Record *</label>
+              <label htmlFor="doc-upload-entity-id" className="block text-xs font-semibold text-slate-700">Linked Record *</label>
               {currentEntities.length > 0 ? (
                 <select
+                  id="doc-upload-entity-id"
                   required
+                  aria-required="true"
                   value={uploadForm.entityId}
                   onChange={(e) => setUploadForm({ ...uploadForm, entityId: e.target.value })}
                   className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -552,8 +566,10 @@ export default function DocumentsPage() {
                 </select>
               ) : (
                 <input
+                  id="doc-upload-entity-id"
                   type="text"
                   required
+                  aria-required="true"
                   value={uploadForm.entityId}
                   onChange={(e) => setUploadForm({ ...uploadForm, entityId: e.target.value })}
                   placeholder="Enter MongoDB ObjectId"
@@ -562,8 +578,9 @@ export default function DocumentsPage() {
               )}
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700">Title (optional)</label>
+              <label htmlFor="doc-upload-title" className="block text-xs font-semibold text-slate-700">Title (optional)</label>
               <input
+                id="doc-upload-title"
                 type="text"
                 value={uploadForm.documentTitle}
                 onChange={(e) => setUploadForm({ ...uploadForm, documentTitle: e.target.value })}
@@ -574,10 +591,12 @@ export default function DocumentsPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700">Select File (PDF, Office, Image) *</label>
+            <label htmlFor="doc-upload-file" className="block text-xs font-semibold text-slate-700">Select File (PDF, Office, Image) *</label>
             <input
+              id="doc-upload-file"
               type="file"
               required
+              aria-required="true"
               accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.png,.jpg,.jpeg,.webp"
               onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
               className="mt-1 w-full rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-xs"
@@ -800,9 +819,10 @@ export default function DocumentsPage() {
                                 type="button"
                                 onClick={() => handleFieldAction(f._id, 'approve')}
                                 title="Accept / Approve Field"
-                                className="rounded p-1 text-emerald-600 hover:bg-emerald-50"
+                                aria-label={`Approve field ${f.fieldName || f.fieldKey || ''}`}
+                                className="rounded p-1 text-emerald-700 hover:bg-emerald-50"
                               >
-                                <CheckCircle2 className="h-4 w-4" />
+                                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                               </button>
                               <button
                                 type="button"
@@ -811,9 +831,10 @@ export default function DocumentsPage() {
                                   setEditingFieldVal(displayVal ?? '');
                                 }}
                                 title="Edit Field"
-                                className="rounded p-1 text-brand-600 hover:bg-brand-50"
+                                aria-label={`Edit field ${f.fieldName || f.fieldKey || ''}`}
+                                className="rounded p-1 text-brand-700 hover:bg-brand-50"
                               >
-                                <Edit3 className="h-4 w-4" />
+                                <Edit3 className="h-4 w-4" aria-hidden="true" />
                               </button>
                               <button
                                 type="button"
@@ -823,9 +844,10 @@ export default function DocumentsPage() {
                                   })
                                 }
                                 title="Reject Field"
-                                className="rounded p-1 text-rose-600 hover:bg-rose-50"
+                                aria-label={`Reject field ${f.fieldName || f.fieldKey || ''}`}
+                                className="rounded p-1 text-rose-700 hover:bg-rose-50"
                               >
-                                <XCircle className="h-4 w-4" />
+                                <XCircle className="h-4 w-4" aria-hidden="true" />
                               </button>
                             </div>
                           )}

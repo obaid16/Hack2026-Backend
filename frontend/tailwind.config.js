@@ -26,7 +26,7 @@ module.exports = {
         },
         ink: {
           primary: '#172B43',
-          secondary: '#718096'
+          secondary: '#4A5568'
         },
         brand: {
           50: '#DDF7F2',
