@@ -38,6 +38,27 @@ describe('AI Service Client – Authenticated Communication, Timeouts & Diagnost
       targetOrigin: 'https://exportmate-ai.onrender.com',
       timeoutMs: 15000,
     });
+
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          success: true,
+          openaiEnabled: true,
+          providers: { llm: { active: 'openai', enabled: true, configured: true } },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const healthOk = await client.checkHealth();
+    expect(healthOk).toMatchObject({
+      reachable: true,
+      status: 'healthy',
+      configured: true,
+      tokenConfigured: true,
+      openaiEnabled: true,
+      llmConfigured: true,
+    });
+    expect(JSON.stringify(healthOk)).not.toContain('internal-shared-secret');
   });
 
   it('propagates 401 authentication failure cleanly when tokens do not match', async () => {

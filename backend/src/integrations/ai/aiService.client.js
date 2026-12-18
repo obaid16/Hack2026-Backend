@@ -184,7 +184,10 @@ export class HttpAiServiceClient {
         reachable: false,
         status: 'pending_configuration',
         configured: false,
-        targetOrigin: null
+        tokenConfigured: Boolean(this._getToken()),
+        targetOrigin: null,
+        openaiEnabled: null,
+        llmConfigured: null
       };
     }
     try {
@@ -197,7 +200,10 @@ export class HttpAiServiceClient {
         reachable: true,
         status: 'healthy',
         configured: this.isConfigured(),
+        tokenConfigured: Boolean(this._getToken()),
         targetOrigin: sanitizeTargetOrigin(baseUrl),
+        openaiEnabled: data?.openaiEnabled ?? data?.providers?.llm?.enabled ?? null,
+        llmConfigured: data?.providers?.llm?.configured ?? null,
         details: data
       };
     } catch (err) {
@@ -207,7 +213,10 @@ export class HttpAiServiceClient {
         category: err.details?.category || (err.code === 'AI_SERVICE_TIMEOUT' ? 'TIMEOUT' : 'CONNECTION_FAILURE'),
         errorCode: err.code || 'AI_SERVICE_UNAVAILABLE',
         configured: this.isConfigured(),
+        tokenConfigured: Boolean(this._getToken()),
         targetOrigin: sanitizeTargetOrigin(baseUrl),
+        openaiEnabled: null,
+        llmConfigured: null,
         error: err.message
       };
     }
@@ -292,12 +301,32 @@ export class HttpAiServiceClient {
     return this._postInternalJson('/internal/recommend-hs-codes', payload);
   }
 
+  async suggestHsCodes(payload) {
+    return this._postInternalJson('/internal/ai/hs-code/suggest', payload, 35000);
+  }
+
+  async checkCompliance(payload) {
+    return this._postInternalJson('/internal/ai/compliance/check', payload, 35000);
+  }
+
+  async generateExportInsights(payload) {
+    return this._postInternalJson('/internal/ai/insights', payload, 35000);
+  }
+
   async summarizeMarket(payload) {
     return this._postInternalJson('/internal/summarize-market', payload);
   }
 
   async queryExportAssistant(payload) {
-    return this._postInternalJson('/internal/assistant-query', payload);
+    const res = await this._postInternalJson('/internal/ai/chat', payload);
+    if (!res.available && res.status === 'HTTP_404') {
+      return this._postInternalJson('/internal/assistant-query', payload);
+    }
+    return res;
+  }
+
+  async analyzeDocuments(payload) {
+    return this._postInternalJson('/internal/ai/documents/analyze', payload, 45000);
   }
 
   async classifyEmail(payload) {

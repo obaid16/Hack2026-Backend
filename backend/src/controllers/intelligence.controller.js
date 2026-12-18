@@ -1,6 +1,8 @@
 import '../services/intelligence/jobDispatcher.js';
 import { exportAssistantService } from '../services/intelligence/assistant.service.js';
 import { complianceAndCountryService } from '../services/intelligence/complianceAndCountry.service.js';
+import { documentAnalyzerService } from '../services/intelligence/documentAnalyzer.service.js';
+import { exportInsightsService } from '../services/intelligence/exportInsights.service.js';
 import { costingService } from '../services/intelligence/costing.service.js';
 import { hsCodeIntelligenceService } from '../services/intelligence/hsCode.service.js';
 import { marketIntelligenceService } from '../services/intelligence/marketIntelligence.service.js';
@@ -18,6 +20,19 @@ export const recommendHsCodes = asyncHandler(async (req, res) => {
     requestMeta: extractRequestMeta(req)
   });
   return sendCreated(res, { message: 'HS code recommendations generated (pending human review)', data: { recommendation } });
+});
+
+export const suggestHsCodes = asyncHandler(async (req, res) => {
+  const suggestion = await hsCodeIntelligenceService.suggestHsCodes({
+    companyId: req.companyContext.companyId,
+    userId: req.user.id,
+    payload: req.body,
+    requestMeta: extractRequestMeta(req)
+  });
+  return sendCreated(res, {
+    message: 'HS classification analysis generated (advisory only; requires human confirmation)',
+    data: suggestion
+  });
 });
 
 export const listHsRecommendations = asyncHandler(async (req, res) => {
@@ -66,6 +81,19 @@ export const assessCompliance = asyncHandler(async (req, res) => {
     requestMeta: extractRequestMeta(req)
   });
   return sendCreated(res, { message: 'Compliance assessment completed', data: { assessment } });
+});
+
+export const checkExportCompliance = asyncHandler(async (req, res) => {
+  const assessment = await complianceAndCountryService.checkExportCompliance({
+    companyId: req.companyContext.companyId,
+    userId: req.user.id,
+    payload: req.body,
+    requestMeta: extractRequestMeta(req)
+  });
+  return sendCreated(res, {
+    message: 'Intelligent export compliance check completed',
+    data: assessment
+  });
 });
 
 export const listComplianceAssessments = asyncHandler(async (req, res) => {
@@ -295,4 +323,103 @@ export const getAssistantConversation = asyncHandler(async (req, res) => {
     conversationId: req.params.id
   });
   return sendSuccess(res, { message: 'Assistant conversation retrieved', data: { conversation } });
+});
+
+export const renameAssistantConversation = asyncHandler(async (req, res) => {
+  const conversation = await exportAssistantService.renameConversation({
+    companyId: req.companyContext.companyId,
+    userId: req.user.id,
+    conversationId: req.params.id,
+    title: req.body.title,
+    requestMeta: extractRequestMeta(req)
+  });
+  return sendSuccess(res, { message: 'Assistant conversation renamed', data: { conversation } });
+});
+
+export const deleteAssistantConversation = asyncHandler(async (req, res) => {
+  const result = await exportAssistantService.deleteConversation({
+    companyId: req.companyContext.companyId,
+    userId: req.user.id,
+    conversationId: req.params.id,
+    requestMeta: extractRequestMeta(req)
+  });
+  return sendSuccess(res, { message: 'Assistant conversation deleted', data: result });
+});
+
+export const regenerateAssistantResponse = asyncHandler(async (req, res) => {
+  const response = await exportAssistantService.regenerateLastResponse({
+    companyId: req.companyContext.companyId,
+    userId: req.user.id,
+    conversationId: req.params.id,
+    requestMeta: extractRequestMeta(req)
+  });
+  return sendSuccess(res, { message: 'Assistant response regenerated', data: response });
+});
+
+// Document Analyzer (Phase 5)
+export const analyzeDocuments = asyncHandler(async (req, res) => {
+  const analysis = await documentAnalyzerService.analyzeDocuments({
+    companyId: req.companyContext.companyId,
+    userId: req.user.id,
+    payload: req.body,
+    requestMeta: extractRequestMeta(req)
+  });
+  return sendSuccess(res, {
+    statusCode: 201,
+    message: 'Document analysis completed',
+    data: analysis
+  });
+});
+
+export const listDocumentAnalyses = asyncHandler(async (req, res) => {
+  const { items, meta } = await documentAnalyzerService.listAnalyses({
+    companyId: req.companyContext.companyId,
+    query: req.query
+  });
+  return sendSuccess(res, {
+    message: 'Document analyses retrieved',
+    data: { analyses: items },
+    meta
+  });
+});
+
+export const getDocumentAnalysis = asyncHandler(async (req, res) => {
+  const analysis = await documentAnalyzerService.getAnalysisById({
+    companyId: req.companyContext.companyId,
+    analysisId: req.params.id
+  });
+  return sendSuccess(res, {
+    message: 'Document analysis retrieved',
+    data: { analysis }
+  });
+});
+
+export const decideDocumentAnalysisCorrection = asyncHandler(async (req, res) => {
+  const result = await documentAnalyzerService.decideCorrection({
+    companyId: req.companyContext.companyId,
+    analysisId: req.params.id,
+    correctionId: req.params.correctionId,
+    userId: req.user.id,
+    decision: req.body.decision,
+    note: req.body.note,
+    requestMeta: extractRequestMeta(req)
+  });
+  return sendSuccess(res, {
+    message: `Recommended correction ${req.body.decision.toLowerCase()}`,
+    data: result
+  });
+});
+
+// AI Export Insights (Phase 8)
+export const generateExportInsights = asyncHandler(async (req, res) => {
+  const insights = await exportInsightsService.generateInsights({
+    companyId: req.companyContext.companyId,
+    userId: req.user.id,
+    payload: req.body || {},
+    requestMeta: extractRequestMeta(req)
+  });
+  return sendSuccess(res, {
+    message: 'AI export insights generated',
+    data: insights
+  });
 });

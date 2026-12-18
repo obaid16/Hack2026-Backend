@@ -13,6 +13,12 @@ const assistantMessageSchema = new mongoose.Schema(
       recommendedActions: { type: [mongoose.Schema.Types.Mixed], default: [] }
     },
     citations: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    generalExplanation: { type: String, default: '' },
+    suggestedQuestions: { type: [String], default: [] },
+    provider: { type: String, default: '' },
+    model: { type: String, default: null },
+    fallbackUsed: { type: Boolean, default: false },
+    fallbackReason: { type: String, default: null },
     aiProviderUsed: { type: String, default: 'none' },
     usageMetrics: { type: mongoose.Schema.Types.Mixed, default: null },
     createdAt: { type: Date, default: Date.now }
@@ -30,7 +36,8 @@ const assistantConversationSchema = new mongoose.Schema(
       entityId: { type: mongoose.Schema.Types.ObjectId, default: null }
     },
     messages: { type: [assistantMessageSchema], default: [] },
-    lastMessageAt: { type: Date, default: Date.now }
+    lastMessageAt: { type: Date, default: Date.now },
+    deletedAt: { type: Date, default: null }
   },
   {
     timestamps: true,
@@ -44,7 +51,7 @@ const assistantConversationSchema = new mongoose.Schema(
   }
 );
 
-assistantConversationSchema.index({ companyId: 1, userId: 1, lastMessageAt: -1 });
+assistantConversationSchema.index({ companyId: 1, userId: 1, deletedAt: 1, lastMessageAt: -1 });
 
 export const AssistantConversation = mongoose.model(
   'AssistantConversation',

@@ -16,6 +16,31 @@ export const hsRecommendSchema = {
     .strict()
 };
 
+export const hsSuggestSchema = {
+  body: z
+    .object({
+      productId: objectIdSchema.optional(),
+      productName: z.string().trim().min(2).max(200).optional(),
+      description: z.string().trim().max(3000).optional(),
+      material: z.string().trim().max(200).optional(),
+      composition: z.string().trim().max(500).optional(),
+      intendedUse: z.string().trim().max(500).optional(),
+      category: z.string().trim().max(120).optional(),
+      manufacturingProcess: z.string().trim().max(1000).optional(),
+      manufacturingDetails: z.string().trim().max(1000).optional(),
+      countryOfOrigin: z.string().trim().max(100).optional(),
+      destinationCountry: z.string().trim().max(100).optional(),
+      productSpecifications: z
+        .union([z.string().trim().max(2000), z.record(z.union([z.string().max(400), z.number(), z.boolean(), z.null()]))])
+        .optional()
+    })
+    .strict()
+    .refine(
+      (data) => Boolean(data.productId || (data.productName && data.productName.length >= 2) || (data.description && data.description.length >= 3)),
+      { message: 'Provide either productId or productName / description to analyze HS classification' }
+    )
+};
+
 export const hsListRecommendationsSchema = {
   query: paginationQuerySchema.extend({
     productId: objectIdSchema.optional(),
@@ -30,6 +55,7 @@ export const hsReviewSchema = {
       decision: z.enum(['APPROVED', 'REJECTED', 'REQUEST_MORE_DETAILS']),
       selectedHsCode: z.string().trim().max(20).optional(),
       applyToProduct: z.boolean().optional(),
+      targetProductId: objectIdSchema.optional(),
       comment: z.string().trim().max(1000).optional()
     })
     .strict()
@@ -51,6 +77,56 @@ export const complianceAssessSchema = {
       hsCode: z.string().trim().max(20).optional(),
       originCountry: z.string().trim().max(100).optional(),
       destinationCountry: z.string().trim().max(100).optional()
+    })
+    .strict()
+};
+
+export const complianceCheckSchema = {
+  body: z
+    .object({
+      transactionId: z.string().trim().max(80).optional(),
+      productId: objectIdSchema.optional(),
+      hsRecommendationId: objectIdSchema.optional(),
+      shipmentId: objectIdSchema.optional(),
+      hsCode: z.string().trim().max(20).optional(),
+      originCountry: z.string().trim().max(100).optional(),
+      destinationCountry: z.string().trim().max(100).optional(),
+      incoterm: z.string().trim().max(15).optional(),
+      shipmentValue: z.number().min(0).optional(),
+      currency: z.string().trim().max(10).optional(),
+      quantity: z.number().min(0).optional(),
+      documentIds: z.array(objectIdSchema).max(15).optional(),
+      documentAnalysisIds: z.array(objectIdSchema).max(6).optional(),
+      productDetails: z
+        .object({
+          productName: z.string().trim().max(200).optional(),
+          description: z.string().trim().max(3000).optional(),
+          material: z.string().trim().max(200).optional(),
+          composition: z.string().trim().max(500).optional(),
+          intendedUse: z.string().trim().max(500).optional(),
+          specifications: z.union([z.string().max(2000), z.record(z.any())]).optional()
+        })
+        .strict()
+        .optional(),
+      exporterInfo: z
+        .object({
+          name: z.string().trim().max(200).optional(),
+          companyName: z.string().trim().max(200).optional(),
+          country: z.string().trim().max(100).optional(),
+          taxId: z.string().trim().max(80).optional(),
+          iecCode: z.string().trim().max(80).optional()
+        })
+        .strict()
+        .optional(),
+      importerInfo: z
+        .object({
+          name: z.string().trim().max(200).optional(),
+          companyName: z.string().trim().max(200).optional(),
+          country: z.string().trim().max(100).optional(),
+          taxId: z.string().trim().max(80).optional()
+        })
+        .strict()
+        .optional()
     })
     .strict()
 };
@@ -244,4 +320,70 @@ export const assistantQuerySchema = {
         .optional()
     })
     .strict()
+};
+
+export const renameAssistantConversationSchema = {
+  params: z.object({ id: objectIdSchema }),
+  body: z
+    .object({
+      title: z.string().trim().min(1).max(200)
+    })
+    .strict()
+};
+
+// Document Analyzer (Phase 5)
+export const analyzeDocumentsSchema = {
+  body: z
+    .object({
+      documentIds: z.array(objectIdSchema).min(1).max(6)
+    })
+    .strict()
+};
+
+export const listDocumentAnalysesSchema = {
+  query: paginationQuerySchema
+};
+
+export const decideAnalysisCorrectionSchema = {
+  params: z.object({
+    id: objectIdSchema,
+    correctionId: objectIdSchema
+  }),
+  body: z
+    .object({
+      decision: z.enum(['ACCEPTED', 'REJECTED']),
+      note: z.string().trim().max(500).optional()
+    })
+    .strict()
+};
+
+// AI Export Insights (Phase 8)
+export const exportInsightsSchema = {
+  body: z
+    .object({
+      startDate: z.string().trim().max(40).optional(),
+      endDate: z.string().trim().max(40).optional(),
+      productId: objectIdSchema.optional(),
+      destinationCountry: z.string().trim().max(100).optional(),
+      shipmentStatus: z
+        .enum([
+          'DRAFT',
+          'DOCUMENTATION_PENDING',
+          'READY_FOR_REVIEW',
+          'READY_FOR_DISPATCH',
+          'BOOKED',
+          'CUSTOMS_PROCESSING',
+          'DISPATCHED',
+          'IN_TRANSIT',
+          'ARRIVED',
+          'DELIVERED',
+          'COMPLETED',
+          'ON_HOLD',
+          'CANCELLED'
+        ])
+        .optional(),
+      transactionType: z.enum(['ALL', 'SHIPMENT', 'ORDER', 'QUOTATION']).optional()
+    })
+    .strict()
+    .optional()
 };

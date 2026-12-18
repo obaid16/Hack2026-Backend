@@ -231,7 +231,7 @@ export function loadEnvironment(rawEnv = process.env) {
         (normalizedAiUrl.includes('.') && !normalizedAiUrl.includes(':') && !normalizedAiUrl.startsWith('localhost'));
       normalizedAiUrl = `${useHttps ? 'https' : 'http'}://${normalizedAiUrl}`;
     }
-    normalizedAiUrl = normalizedAiUrl.replace(/\/internal\/?$/i, '').replace(/\/+$/, '');
+    normalizedAiUrl = normalizedAiUrl.replace(/\/internal(?:\/.*)?$/i, '').replace(/\/+$/, '');
   }
   let aiServiceOrigin = null;
   if (normalizedAiUrl) {
