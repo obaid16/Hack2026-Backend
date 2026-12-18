@@ -134,6 +134,7 @@ class ExportAssistantService {
       openFindings,
       pendingReminders,
       pendingHsProducts,
+      verifiedHsProducts,
     ] = await Promise.all([
       quotationRepository.model
         .find({ companyId, deletedAt: null })
@@ -175,6 +176,11 @@ class ExportAssistantService {
       productRepository.model
         .find({ companyId, deletedAt: null, hsCodeReviewStatus: { $ne: HS_REVIEW_STATUS.VERIFIED } })
         .limit(5)
+        .lean()
+        .exec(),
+      productRepository.model
+        .find({ companyId, deletedAt: null, hsCodeReviewStatus: HS_REVIEW_STATUS.VERIFIED })
+        .limit(6)
         .lean()
         .exec(),
     ]);
@@ -249,6 +255,15 @@ class ExportAssistantService {
     }
     if (pendingHsProducts.length > 0) {
       recommendedActions.push({ label: 'Explore HS Code Assistant', href: '/intelligence?tab=hs' });
+    }
+    if (verifiedHsProducts.length > 0) {
+      verifiedFacts.push({
+        sourceLabel: `Verified Product Catalog & HS Codes (${verifiedHsProducts.length})`,
+        sourceId: String(verifiedHsProducts[0]._id),
+        summary: verifiedHsProducts
+          .map((p) => `${p.productName}${p.SKU ? ` [${p.SKU}]` : ''}: HS ${p.selectedHsCode || 'N/A'}`)
+          .join('; ')
+      });
     }
 
     // Recent APPROVED AI extraction records only
@@ -471,7 +486,7 @@ class ExportAssistantService {
       model = data.model ?? usageMetrics?.model ?? null;
       fallbackUsed = Boolean(
         data.fallbackUsed ??
-          (provider !== 'openai' && provider !== 'mock-ai')
+          (!['openai', 'gemini', 'mock-ai'].includes(provider))
       );
       fallbackReason = data.fallbackReason || null;
     } else {
