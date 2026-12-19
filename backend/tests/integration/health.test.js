@@ -15,6 +15,15 @@ afterAll(async () => {
 });
 
 describe('Health & OpenAPI Endpoints', () => {
+  it('returns 200 and service metadata on GET /', async () => {
+    const res = await request(app).get('/');
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.service).toBe('exportmate-backend');
+    expect(res.body.healthEndpoint).toBe('/api/v1/health');
+  });
+
   it('returns 200 and connected database status on GET /api/v1/health', async () => {
     const res = await request(app).get('/api/v1/health');
 

@@ -45,7 +45,17 @@ export function createApp() {
   app.use(express.urlencoded({ extended: false, limit: '1mb' }));
   app.use(sanitizeInputs);
 
-  // Convenience root health check in addition to /api/v1/health
+  // Service root info + convenience root health check in addition to /api/v1/health
+  app.get('/', (_req, res) => {
+    res.status(200).json({
+      success: true,
+      service: 'exportmate-backend',
+      status: 'running',
+      apiBase: '/api/v1',
+      healthEndpoint: '/api/v1/health',
+    });
+  });
+
   app.get('/health', getHealth);
 
   // Versioned API routes
