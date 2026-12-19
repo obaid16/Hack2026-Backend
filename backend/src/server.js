@@ -18,6 +18,10 @@ async function startServer() {
       const instance = app.listen(env.PORT, '0.0.0.0', () => resolve(instance));
       instance.once('error', reject);
     });
+    // Keep idle sockets open longer than Render's reverse-proxy keep-alive (~60s)
+    // to prevent intermittent 502 Bad Gateway race conditions on reused sockets.
+    server.keepAliveTimeout = 65000;
+    server.headersTimeout = 66000;
 
     logger.info(
       {
